@@ -1,12 +1,12 @@
 """Fases 1 y 2: consulta/descarga y procesamiento de DTE SAT Guatemala.
 
 Uso:
-  python main.py                                  # descargar + procesar últimos 7 días
+  python main.py                                  # abrir panel web; no descarga
   python main.py --date-from 01/10/2026 --date-to 15/10/2026
   python main.py --dry-run                        # listado sin descargar
   python main.py --solo-procesar                  # procesar XML ya descargados
   python main.py --solo-subir                     # sólo enviar pendientes al destino
-  python main.py --gui                            # interfaz gráfica (Fase 4)
+  python main.py --gui                            # panel web local
 """
 import argparse
 import sys
@@ -28,7 +28,7 @@ def parse_args(argv):
                    help="Sólo transfiere facturas VALIDADA/PENDIENTE_SUBIDA "
                         "al destino (Fase 3, si está habilitada)")
     p.add_argument("--gui", action="store_true",
-                   help="Abre la interfaz gráfica Tkinter (Fase 4)")
+                   help="Abre el panel web local")
     p.add_argument("--headless", action="store_true",
                    help="Navegadores sin ventana (para ejecuciones "
                         "programadas/desatendidas)")
@@ -36,8 +36,9 @@ def parse_args(argv):
 
 
 def main(argv=None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
-    if args.gui:
+    argumentos = sys.argv[1:] if argv is None else argv
+    args = parse_args(argumentos)
+    if args.gui or not argumentos:
         from src.gui.app import main as main_gui
         main_gui()
         return 0

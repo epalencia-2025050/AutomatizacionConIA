@@ -33,12 +33,24 @@ SAT_PASSWORD=tu_clave         # contraseña de Agencia Virtual
 ## Uso
 
 ```bash
-python main.py                                         # últimos 7 días
+python main.py                                         # abre el panel web; no descarga
 python main.py --date-from 01/10/2026 --date-to 15/10/2026
 python main.py --dry-run                               # listado sin descargar
 ```
 
-Durante la ejecución (transacción interactiva):
+Al iniciar sin argumentos, se abre un panel web local en el navegador
+predeterminado (normalmente `http://127.0.0.1:8765`). El portal SAT se abre al
+pulsar **Abrir portal SAT**. **No se inicia ninguna consulta ni descarga
+automáticamente**: revisa las fechas y pulsa **Iniciar descargas**; confirma
+el diálogo para comenzar.
+
+Los comandos con opciones de ejecución (por ejemplo, `--date-from`,
+`--dry-run`, `--solo-procesar` o `--solo-subir`) ejecutan directamente esa
+acción desde la terminal. Para abrir el panel web, también puedes usar
+`python main.py --gui`. Mantén abierta la consola mientras uses el panel;
+presiona `Ctrl+C` para cerrar el servidor local.
+
+Durante una ejecución iniciada desde el panel web:
 
 1. Se abre Chromium **visible** (`headless: false` en `config/settings.yaml`).
 2. Si no hay sesión previa, escribes NIT/contraseña automáticamente y
@@ -83,10 +95,10 @@ cambia o si la página tiene selectores propios no genéricos.
 | 1 | Consulta y descarga DTE SAT GT | 🔄 MVP listo para validar en vivo |
 | 2 | Procesamiento XML + BD SQLite | ✅ Implementada |
 | 3 | Transferencia a Odoo | 🏗️ **Módulo Odoo listo - falta URL de instancia + mapeo de form** |
-| 4 | Integración + GUI Tkinter + reportes | ✅ **Implementada - 34 tests OK** |
+| 4 | Integración + panel web local + reportes | ✅ Implementada |
 | 5 | Mejora: Odoo por XML-RPC (sin navegador) | ✅ **Implementada - 40 tests OK** |
 | 6 | Mejora: reintentos con backoff + ejecución diaria + backup BD | ✅ **Implementada - 48 tests OK** |
-| 7 | Mejora: reporte por correo + alerta 2FA + visor de BD en la GUI | ✅ **Implementada - 54 tests OK** |
+| 7 | Mejora: reporte por correo + alerta 2FA + visor de BD web | ✅ Implementada |
 
 ## Fase 7 — Notificaciones y visor
 
@@ -97,12 +109,12 @@ cambia o si la página tiene selectores propios no genéricos.
 Desde entonces cada corrida envía a tu correo el CSV con el detalle. (SMTP genérico: sirve Gmail u otro proveedor; falla silenciosamente si el correo no funciona).
 
 ### Alerta de 2FA
-Cuando el SAT pide el código doble-factactor: suena la campana y avisa en la GUI, y si el
-correo está activado te manda "⚠ SAT requiere tu 2FA ahora".
+Cuando el SAT pide el código de doble factor, el evento queda en el registro del
+panel web; si el correo está activado, también envía una alerta.
 
-### Visor de BD en la GUI
-Sección "Facturas en la base de datos": filtro por texto y estado, lista con
-emisión/NIT/emisor/total/estado/UUID y contador de subidas — sin abrir DB Browser.
+### Visor de BD en el panel web
+Busca y filtra las facturas guardadas por estado, con fecha, NIT, emisor, total
+y UUID; muestra un resumen de validadas, pendientes y errores.
 
 ## Fase 6 — Robustez automática
 
@@ -115,26 +127,24 @@ Si una fase falla (red, portal), espera **1 → 2 → 5 min** y reintenta (confi
 tools\programar_tarea_diaria.bat     REM corre todos los días 08:00 desatendido
 tools\desprogramar_tarea.bat         REM cancela la programación
 ```
-La tarea ejecuta `python main.py --headless`; existe el flag `--headless` para cualquier ejecución sin ventana (en la GUI también hay casilla).
+La tarea ejecuta `python main.py --headless`; el panel web también ofrece una casilla para ejecutar el navegador de automatización sin ventana.
 
 ### Backup diario de la BD
 Cada corrida garantiza `data/backups/automatizacion_YYYYMMDD.db` (una por día) y conserva
 los últimos 30 (`settings.yaml → backups`). Permite recuperar el histórico si algo sale mal —
 la BD real nunca se toca al hacer copias.
 
-## Fase 4 — GUI, reportes y recuperación
+## Fase 4 — Panel web, reportes y recuperación
 
-### Interfaz gráfica
+### Panel web local
 ```bash
 python main.py --gui
 ```
-- **▶ Ejecutar todo**: consulta SAT → descarga → procesa XML → BD → sube a destino (si está habilitado) → genera reporte
-- **⚙ Solo procesar XML**: Fase 2 sobre lo ya descargado (sin conectar al SAT)
-- **⇪ Solo subir a destino (Odoo)**: transfiere VALIDADA/PENDIENTE_SUBIDA (requiere Fase 3 activa)
-- **↻ Reprocesar errores**: devuelve `data/errors/*` a `data/downloads` y re-lanza el pipeline (errores temporales de red/portal)
-- **📄 Generar reporte**: CSV con estado actual de la BD
-- Filtros opcionales: rango de fechas `dd/mm/yyyy` y modo headless del navegador
-- Log en vivo en pantalla + `logs/automatizacion.log`
+- Permite abrir el portal SAT en una pestaña aparte, sin descargar hasta que lo solicites.
+- **Iniciar descargas** pide confirmación; después consulta SAT, descarga y procesa XML.
+- **Procesar XML**, **Enviar pendientes**, **Reprocesar errores** y **Generar reporte** son acciones independientes.
+- Incluye búsqueda y filtro de facturas, resumen de estados y actividad en vivo.
+- El servidor escucha únicamente en `127.0.0.1`; mantén abierta la consola durante su uso.
 
 ### Reportes
 Cada corrida genera `data/reports/reporte_YYYYMMDD_HHMM.csv` (UTF-8 con BOM,
@@ -144,7 +154,7 @@ abre directo en Excel) con secciones:
 - `DETALLE`: una fila por factura con uuid, emisor, total, estado, rutas XML/PDF y fecha de carga
 
 ### Recuperación
-Las facturas con ERROR conservan `intentos` y el motivo; la GUI permite
+Las facturas con ERROR conservan `intentos` y el motivo; el panel web permite
 reintentarlas con un clic. Los archivos con XML inválido van a
 `data/errors/` y se pueden reprocesar cuando el problema (red, portal) se resuelva.
 
