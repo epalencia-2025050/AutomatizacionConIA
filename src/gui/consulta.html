@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Consultar y descargar | Centro de control DTE</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <div class="brand-mark">DTE</div>
+        <div>
+          <div class="brand-name">Control de facturas</div>
+          <div class="brand-caption">SAT Guatemala</div>
+        </div>
+      </div>
+
+      <div class="nav-label">Panel de trabajo</div>
+      <nav class="nav-list">
+        <a class="nav-item" href="/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Resumen
+        </a>
+        <a class="nav-item active" href="/consulta">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Consultar y descargar
+        </a>
+        <a class="nav-item" href="/facturas">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Facturas registradas
+        </a>
+      </nav>
+
+      <div class="side-card">
+        <div class="side-card-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Descargas bajo tu control
+        </div>
+        <p>No se ejecuta ninguna descarga al abrir el panel. Todo inicia únicamente cuando lo confirmas.</p>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">Automatización SAT</div>
+          <h1>Consultar y descargar</h1>
+          <p class="subtitle">Define el período a consultar, ejecuta el pipeline y monitorea el progreso en vivo.</p>
+        </div>
+        <div class="topbar-actions">
+          <div class="status-pill" title="Estado actual del servicio">
+            <span id="top-dot" class="dot"></span>
+            <span id="top-status">Listo</span>
+          </div>
+          <a id="portal-link" class="portal-link" href="#" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            Abrir portal SAT
+          </a>
+        </div>
+      </header>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Preparar consulta</h2>
+              <p class="panel-description">Selecciona el rango de fechas y elige la acción que deseas ejecutar.</p>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="field">
+              <label for="date-from">Fecha inicial</label>
+              <input id="date-from" type="date">
+            </div>
+            <div class="field">
+              <label for="date-to">Fecha final</label>
+              <input id="date-to" type="date">
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input id="headless" type="checkbox">
+            Ejecutar el navegador de automatización sin ventana (modo headless)
+          </label>
+
+          <div class="actions-group">
+            <div class="actions-primary">
+              <button class="btn btn-primary" data-action="download">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Iniciar descargas
+              </button>
+              <button class="btn" data-action="process">Procesar XML</button>
+              <button class="btn" data-action="upload">Enviar pendientes</button>
+            </div>
+            <div class="actions-secondary">
+              <button class="btn" data-action="retry">Reprocesar errores</button>
+              <button class="btn" data-action="report">Generar reporte CSV</button>
+            </div>
+          </div>
+
+          <div class="state-banner">
+            <div class="state-line">
+              <span id="state-dot" class="dot"></span>
+              <span id="state-message">Conectando al panel…</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Actividad en vivo</h2>
+              <p class="panel-description">Registro en tiempo real de la ejecución actual.</p>
+            </div>
+          </div>
+          <div id="activity" class="activity-box">
+            <div class="activity-empty">Esperando actividad…</div>
+          </div>
+        </section>
+      </div>
+
+      <div class="footer">Automatización local · Los datos permanecen en este equipo</div>
+    </main>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

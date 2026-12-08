@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Facturas registradas | Centro de control DTE</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <div class="brand-mark">DTE</div>
+        <div>
+          <div class="brand-name">Control de facturas</div>
+          <div class="brand-caption">SAT Guatemala</div>
+        </div>
+      </div>
+
+      <div class="nav-label">Panel de trabajo</div>
+      <nav class="nav-list">
+        <a class="nav-item" href="/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Resumen
+        </a>
+        <a class="nav-item" href="/consulta">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Consultar y descargar
+        </a>
+        <a class="nav-item active" href="/facturas">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Facturas registradas
+        </a>
+      </nav>
+
+      <div class="side-card">
+        <div class="side-card-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Descargas bajo tu control
+        </div>
+        <p>No se ejecuta ninguna descarga al abrir el panel. Todo inicia únicamente cuando lo confirmas.</p>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">Base de datos local</div>
+          <h1>Facturas registradas</h1>
+          <p class="subtitle">Busca, filtra y revisa todos los comprobantes almacenados en SQLite.</p>
+        </div>
+        <div class="topbar-actions">
+          <div class="status-pill" title="Estado actual del servicio">
+            <span id="top-dot" class="dot"></span>
+            <span id="top-status">Listo</span>
+          </div>
+          <a id="portal-link" class="portal-link" href="#" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            Abrir portal SAT
+          </a>
+        </div>
+      </header>
+
+      <section class="panel">
+        <div class="filters">
+          <div class="search-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="invoice-search" type="search" placeholder="Buscar por UUID, emisor o NIT…" aria-label="Buscar facturas">
+          </div>
+          <select id="invoice-state" aria-label="Filtrar por estado">
+            <option value="">Todos los estados</option>
+            <option value="DESCARGADA">DESCARGADA</option>
+            <option value="VALIDADA">VALIDADA</option>
+            <option value="PENDIENTE_SUBIDA">PENDIENTE_SUBIDA</option>
+            <option value="SUBIDA">SUBIDA</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Emisión</th>
+                <th>NIT</th>
+                <th>Emisor</th>
+                <th>Total</th>
+                <th>Estado</th>
+                <th>UUID</th>
+              </tr>
+            </thead>
+            <tbody id="invoice-rows">
+              <tr><td colspan="6" class="empty">Cargando facturas…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="footer">Automatización local · Los datos permanecen en este equipo</div>
+    </main>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

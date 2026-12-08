@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Resumen | Centro de control DTE</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <div class="brand-mark">DTE</div>
+        <div>
+          <div class="brand-name">Control de facturas</div>
+          <div class="brand-caption">SAT Guatemala</div>
+        </div>
+      </div>
+
+      <div class="nav-label">Panel de trabajo</div>
+      <nav class="nav-list">
+        <a class="nav-item active" href="/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Resumen
+        </a>
+        <a class="nav-item" href="/consulta">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Consultar y descargar
+        </a>
+        <a class="nav-item" href="/facturas">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Facturas registradas
+        </a>
+      </nav>
+
+      <div class="side-card">
+        <div class="side-card-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Descargas bajo tu control
+        </div>
+        <p>No se ejecuta ninguna descarga al abrir el panel. Todo inicia únicamente cuando lo confirmas.</p>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">Panel de administración</div>
+          <h1>Resumen general</h1>
+          <p class="subtitle">Estado actual de tus comprobantes DTE y accesos rápidos al flujo de trabajo.</p>
+        </div>
+        <div class="topbar-actions">
+          <div class="status-pill" title="Estado actual del servicio">
+            <span id="top-dot" class="dot"></span>
+            <span id="top-status">Listo</span>
+          </div>
+          <a id="portal-link" class="portal-link" href="#" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            Abrir portal SAT
+          </a>
+        </div>
+      </header>
+
+      <section class="cards" aria-label="Resumen de facturas">
+        <div class="card">
+          <div class="card-top">
+            <span class="card-label">Total registradas</span>
+            <div class="card-icon blue">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            </div>
+          </div>
+          <div class="card-value" id="count-total">—</div>
+          <div class="card-foot">En la base de datos local</div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <span class="card-label">Validadas</span>
+            <div class="card-icon green">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            </div>
+          </div>
+          <div class="card-value" id="count-valid">—</div>
+          <div class="card-foot">Listas para revisión o envío</div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <span class="card-label">Pendientes de envío</span>
+            <div class="card-icon amber">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            </div>
+          </div>
+          <div class="card-value" id="count-pending">—</div>
+          <div class="card-foot">Esperando transferencia a destino</div>
+        </div>
+
+        <div class="card">
+          <div class="card-top">
+            <span class="card-label">Con error</span>
+            <div class="card-icon red">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            </div>
+          </div>
+          <div class="card-value" id="count-error">—</div>
+          <div class="card-foot">Requieren reprocesamiento</div>
+        </div>
+      </section>
+
+      <div class="columns">
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Accesos rápidos</h2>
+              <p class="panel-description">Elige la sección con la que deseas trabajar.</p>
+            </div>
+          </div>
+          <div class="actions-group" style="margin-top:0; padding-top:0; border-top:0;">
+            <div class="actions-primary">
+              <a class="btn btn-primary" href="/consulta" style="text-decoration:none;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Ir a Consultar y descargar
+              </a>
+              <a class="btn" href="/facturas" style="text-decoration:none;">
+                Ver facturas registradas
+              </a>
+            </div>
+          </div>
+          <div class="state-banner">
+            <div class="state-line">
+              <span id="state-dot" class="dot"></span>
+              <span id="state-message">Conectando al panel…</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Actividad en vivo</h2>
+              <p class="panel-description">Últimos eventos del servicio de automatización.</p>
+            </div>
+          </div>
+          <div id="activity" class="activity-box">
+            <div class="activity-empty">Esperando actividad…</div>
+          </div>
+        </section>
+      </div>
+
+      <div class="footer">Automatización local · Los datos permanecen en este equipo</div>
+    </main>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

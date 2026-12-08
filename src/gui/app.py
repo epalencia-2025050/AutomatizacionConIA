@@ -1,295 +1,336 @@
-"""GUI Tkinter del sistema (Fase 4).
-
-Ventana con:
- - rango de fechas dd/mm/yyyy y opción headless
- - botones: ejecutar todo, solo procesar, solo subir, reprocesar
-   errores, generar reporte
- - log en vivo: logging -> queue -> Text (hilo seguro con after())
-Los procesos corren en un hilo aparte; la GUI nunca se congela y los
-botones se deshabilitan mientras hay una tarea activa.
-"""
+"""Local web dashboard for the SAT invoice automation."""
+import json
 import logging
-import queue
+import re
 import threading
-import tkinter as tk
-from tkinter import scrolledtext, messagebox, ttk
+import webbrowser
+from collections import deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from src.orchestrator import Orchestrator
+from src.utils.logger import setup_logger
 
-TITULO = "Automatización DTE — SAT Guatemala → Odoo"
-FIN = object()  # centinela de fin de hilo
+STATIC_ASSETS = {
+    "/": (Path(__file__).with_name("index.html"), "text/html; charset=utf-8"),
+    "/consulta": (Path(__file__).with_name("consulta.html"), "text/html; charset=utf-8"),
+    "/facturas": (Path(__file__).with_name("facturas.html"), "text/html; charset=utf-8"),
+    "/styles.css": (Path(__file__).with_name("styles.css"), "text/css; charset=utf-8"),
+    "/app.js": (Path(__file__).with_name("app.js"), "application/javascript; charset=utf-8"),
+}
+LOG = logging.getLogger(__name__)
+VALID_ACTIONS = {"download", "process", "upload", "retry", "report"}
+VALID_STATES = {"DESCARGADA", "VALIDADA", "PENDIENTE_SUBIDA",
+                "SUBIDA", "ERROR"}
 
 
-class GuiLogHandler(logging.Handler):
-    """Envía cada línea de log a la cola que la GUI consume con after()."""
+class DashboardState:
+    def __init__(self, portal_url: str):
+        self.portal_url = portal_url
+        self.lock = threading.Lock()
+        self.running = False
+        self.task = ""
+        self.message = "Listo para iniciar. No se ha iniciado ninguna descarga."
+        self.result = None
+        self.logs = deque(maxlen=150)
+        self.log_number = 0
 
-    def __init__(self, cola: queue.Queue):
+    def add_log(self, record: logging.LogRecord) -> None:
+        with self.lock:
+            self.log_number += 1
+            self.logs.append({
+                "id": self.log_number,
+                "time": datetime.fromtimestamp(record.created).strftime("%H:%M:%S"),
+                "level": record.levelname,
+                "message": self._format_record(record),
+            })
+
+    @staticmethod
+    def _format_record(record: logging.LogRecord) -> str:
+        return record.getMessage()
+
+    def snapshot(self, after_id: int = 0) -> dict:
+        with self.lock:
+            return {
+                "running": self.running,
+                "task": self.task,
+                "message": self.message,
+                "result": self.result,
+                "logs": [entry for entry in self.logs if entry["id"] > after_id],
+                "last_log_id": self.log_number,
+                "portal_url": self.portal_url,
+            }
+
+
+class DashboardLogHandler(logging.Handler):
+    def __init__(self, state: DashboardState):
         super().__init__(logging.INFO)
-        self.cola = cola
+        self.state = state
 
     def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self.cola.put_nowait(self.format(record))
-        except Exception:   # nunca romper la app por logging
-            pass
+        self.state.add_log(record)
 
 
-class App:
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        self.cola: queue.Queue = queue.Queue()
-        self.hilo: threading.Thread | None = None
-        self._attach_log_handler()
+class Dashboard:
+    def __init__(self):
+        setup_logger()
+        self.orchestrator = Orchestrator()
+        self.state = DashboardState(
+            self.orchestrator.settings["sat"]["portal_url"])
+        self.log_handler = DashboardLogHandler(self.state)
+        logging.getLogger().addHandler(self.log_handler)
 
-        root.title(TITULO)
-        root.geometry("880x600")
-        root.minsize(720, 480)
-        self._construir_controles()
-        self._construir_log()
-        self._construir_visor_bd()
-        self._construir_barra_estado()
-        root.after(150, self._drenar_cola)
+    def start_task(self, payload: dict) -> None:
+        action = payload.get("action")
+        if not isinstance(action, str) or action not in VALID_ACTIONS:
+            raise ValueError("Acción no válida.")
+        date_from = self._validate_date(payload.get("dateFrom"), "fecha inicial")
+        date_to = self._validate_date(payload.get("dateTo"), "fecha final")
+        if date_from and date_to:
+            if datetime.strptime(date_from, "%d/%m/%Y") > datetime.strptime(
+                    date_to, "%d/%m/%Y"):
+                raise ValueError("La fecha inicial debe ser anterior a la fecha final.")
+        headless = payload.get("headless", False)
+        if not isinstance(headless, bool):
+            raise ValueError("El valor de ejecución sin ventana no es válido.")
 
-    # ------------------------------------------------------------------
-    # UI
-    # ------------------------------------------------------------------
-    def _construir_controles(self) -> None:
-        topo = ttk.Frame(self.root, padding=10)
-        topo.pack(fill="x")
+        with self.state.lock:
+            if self.state.running:
+                raise RuntimeError("Ya hay una tarea en ejecución.")
+            self.state.running = True
+            self.state.task = action
+            self.state.message = self._task_label(action)
+            self.state.result = None
 
-        ttk.Label(topo, text="Desde (dd/mm/yyyy):").grid(row=0, column=0,
-                                                         sticky="w")
-        self.fecha_desde = ttk.Entry(topo, width=12)
-        self.fecha_desde.grid(row=0, column=1, padx=(4, 12))
-
-        ttk.Label(topo, text="Hasta (dd/mm/yyyy):").grid(row=0, column=2,
-                                                         sticky="w")
-        self.fecha_hasta = ttk.Entry(topo, width=12)
-        self.fecha_hasta.grid(row=0, column=3, padx=(4, 12))
-
-        self.headless_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(topo, text="Ejecutar navegador sin ventana (headless)",
-                        variable=self.headless_var).grid(row=0, column=4,
-                                                         padx=8, sticky="w")
-
-        botones = ttk.Frame(self.root, padding=(10, 0, 10, 6))
-        botones.pack(fill="x")
-        self.botones = {}
-        acciones = (
-            ("ejecutar", "▶ Ejecutar todo (SAT → procesar → subir)",
-             self.ejecutar_todo),
-            ("procesar", "⚙ Solo procesar XML", self.solo_procesar),
-            ("subir", "⇪ Solo subir a destino (Odoo)", self.solo_subir),
-            ("reprocesar", "↻ Reprocesar errores", self.reprocesar_errores),
-            ("reporte", "📄 Generar reporte", self.generar_reporte),
+        worker = threading.Thread(
+            target=self._run_task,
+            args=(action, date_from, date_to, headless),
+            daemon=True,
         )
-        for i, (clave, texto, fn) in enumerate(acciones):
-            btn = ttk.Button(botones, text=texto, command=fn)
-            btn.grid(row=0, column=i, padx=3, sticky="w")
-            self.botones[clave] = btn
-
-    def _construir_log(self) -> None:
-        marco = ttk.LabelFrame(self.root, text=" Registro en vivo ",
-                               padding=8)
-        marco.pack(fill="both", expand=True, padx=10, pady=6)
-        self.txt = scrolledtext.ScrolledText(marco, wrap="word", height=20,
-                                             font=("Consolas", 9))
-        self.txt.pack(fill="both", expand=True)
-        self.txt.tag_config("ERROR", foreground="#b91c1c")
-        self.txt.tag_config("WARNING", foreground="#b45309")
-        self.txt.tag_config("INFO", foreground="#1f2937")
-
-    def _construir_barra_estado(self) -> None:
-        barra = ttk.Frame(self.root, padding=(10, 4))
-        barra.pack(fill="x")
-        self.estado = tk.StringVar(value="En espera")
-        ttk.Label(barra, textvariable=self.estado,
-                  font=("Segoe UI", 9, "bold")).pack(side="left")
-
-    def _construir_visor_bd(self) -> None:
-        """Fase 7: consulta rápida de la BD sin abrir DB Browser."""
-        marco = ttk.LabelFrame(self.root, text=" Facturas en la base de datos ",
-                               padding=8)
-        marco.pack(fill="x", padx=10, pady=6)
-
-        filtros = ttk.Frame(marco); filtros.pack(fill="x")
-        ttk.Label(filtros, text="Buscar:").pack(side="left")
-        self.filtro_texto = ttk.Entry(filtros, width=22)
-        self.filtro_texto.pack(side="left", padx=(4, 10))
-        ttk.Label(filtros, text="Estado:").pack(side="left")
-        self.filtro_estado = ttk.Combobox(
-            filtros, width=18, values=("Todos", "DESCARGADA", "VALIDADA",
-                                       "PENDIENTE_SUBIDA", "SUBIDA", "ERROR"),
-            state="readonly")
-        self.filtro_estado.current(0)
-        self.filtro_estado.pack(side="left", padx=(4, 10))
-        ttk.Button(filtros, text="🔍 Consultar",
-                   command=self.consultar_bd).pack(side="left")
-        self.resumen_bd = tk.StringVar(value="")
-        ttk.Label(filtros, textvariable=self.resumen_bd).pack(side="left",
-                                                              padx=12)
-
-        columnas = ("fecha", "nit", "emisor", "total", "estado", "uuid")
-        self.tabla = ttk.Treeview(marco, columns=columnas, show="headings",
-                                  height=7)
-        anchos = {"fecha": 110, "nit": 100, "emisor": 200, "total": 90,
-                  "estado": 130, "uuid": 290}
-        for c, texto in zip(columnas, ("Emisión", "NIT", "Emisor",
-                                       "Total", "Estado", "UUID")):
-            self.tabla.heading(c, text=texto)
-            self.tabla.column(c, width=anchos[c], anchor="w")
-        self.tabla.pack(fill="x")
-        self.consultar_bd()
-
-    def consultar_bd(self) -> None:
-        """Lista facturas con el filtro actual (lectura, nunca modifica)."""
         try:
-            orch = self._nuevo_orchestrator()
-            from src.database.repository import Repository
-            repo = Repository(orch.db_path)
-        except Exception as exc:   # pylint: disable=broad-except
-            messagebox.showerror("BD", f"No se pudo abrir la BD: {exc}")
-            return
-        texto = self.filtro_texto.get().strip().lower()
-        est = self.filtro_estado.get()
-        estado_sql = None if est == "Todos" else est
+            worker.start()
+        except RuntimeError:
+            with self.state.lock:
+                self.state.running = False
+                self.state.task = ""
+                self.state.message = "No se pudo iniciar la tarea."
+            raise
 
-        for fila in self.tabla.get_children():
-            self.tabla.delete(fila)
-        sql = ("SELECT fecha_emision, nit_emisor, nombre_emisor, total, "
-               "estado, uuid FROM facturas ORDER BY id DESC")
-        filas = repo.conn.execute(sql).fetchall()
-        total = 0
-        for f in filas:
-            d = dict(f)
-            if estado_sql and d.get("estado") != estado_sql:
-                continue
-            combinado = " ".join(str(d.get(k) or "") for k in
-                                 ("uuid", "nombre_emisor", "nit_emisor",
-                                  "fecha_emision")).lower()
-            if texto and texto not in combinado:
-                continue
-            self.tabla.insert("", "end", values=(
-                d.get("fecha_emision") or "", d.get("nit_emisor") or "",
-                d.get("nombre_emisor") or "", d.get("total") or "",
-                d.get("estado") or "", d.get("uuid") or ""))
-            if d.get("estado") == "SUBIDA":
-                total += 1
-        self.resumen_bd.set(f"{len(self.tabla.get_children())} facturas "
-                            f"({total} subidas)")
-
-    # ------------------------------------------------------------------
-    # Log en vivo
-    # ------------------------------------------------------------------
-    def _attach_log_handler(self) -> None:
-        handler = GuiLogHandler(self.cola)
-        handler.setFormatter(logging.Formatter(
-            "%(asctime)s | %(levelname)-8s | %(message)s", "%H:%M:%S"))
-        logging.getLogger().addHandler(handler)
-
-    def _drenar_cola(self) -> None:
+    @staticmethod
+    def _validate_date(value, label: str) -> str | None:
+        if value in (None, ""):
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"La {label} no tiene el formato dd/mm/aaaa.")
+        if not re.fullmatch(r"\d{2}/\d{2}/\d{4}", value):
+            raise ValueError(f"La {label} debe tener formato dd/mm/aaaa.")
         try:
-            while True:
-                item = self.cola.get_nowait()
-                if item is FIN:
-                    self._fin_tarea()
-                    continue
-                nivel = item.split("|", 2)[1].strip() if item.count("|") >= 2 else "INFO"
-                tag = nivel if nivel in ("ERROR", "WARNING") else "INFO"
-                self.txt.insert(tk.END, item.rstrip() + "\n", tag)
-                self.txt.see(tk.END)
-                # Fase 7: el SAT pidió 2FA -> avisar con campana y banner
-                if "ALERTA_SAT_PIDE_2FA" in item:
-                    self.txt.tag_config("ALERTA2FA", foreground="#7c2d12",
-                                        background="#fde68a")
-                    self.root.bell()
-                    self.estado.set(f"⚠ {self.estado.get()} | SAT pide 2FA: "
-                                    "revisa el navegador y tu teléfono")
-        except queue.Empty:
-            pass
-        self.root.after(200, self._drenar_cola)
+            datetime.strptime(value, "%d/%m/%Y")
+        except ValueError as exc:
+            raise ValueError(f"La {label} debe tener formato dd/mm/aaaa.") from exc
+        return value
 
-    # ------------------------------------------------------------------
-    # Ejecución en hilo
-    # ------------------------------------------------------------------
-    def _en_hilo(self, fn, *args) -> None:
-        if self.hilo is not None and self.hilo.is_alive():
-            messagebox.showwarning("Ocupado", "Hay una tarea en ejecución.")
-            return
-        self._inicio_tarea()
-        self.hilo = threading.Thread(target=self._worker, args=(fn, *args),
-                                     daemon=True)
-        self.hilo.start()
+    @staticmethod
+    def _task_label(action: str) -> str:
+        return {
+            "download": "Consultando SAT y descargando comprobantes…",
+            "process": "Procesando XML descargados…",
+            "upload": "Enviando facturas al destino…",
+            "retry": "Reprocesando facturas con error…",
+            "report": "Generando reporte…",
+        }[action]
 
-    def _worker(self, fn, *args) -> None:
+    def _run_task(self, action: str, date_from: str | None,
+                  date_to: str | None, headless: bool) -> None:
         try:
-            resultado = fn(*args)
-            self.cola.put(f"-- TAREA FINALIZADA -> {resultado}")
-        except Exception as exc:   # pylint: disable=broad-except
-            logging.getLogger(__name__).exception("Fallo en la tarea de la GUI")
-            self.cola.put(f"ERROR | gui | La tarea terminó con error: {exc}")
+            orchestrator = Orchestrator()
+            orchestrator.settings.setdefault("sat", {})["headless"] = headless
+            orchestrator.settings.setdefault("destination", {})\
+                .setdefault("browser", {})["headless"] = headless
+            if action == "download":
+                result = orchestrator.run(date_from=date_from, date_to=date_to)
+            elif action == "process":
+                result = orchestrator.run(solo_procesar=True)
+            elif action == "upload":
+                result = orchestrator.run(solo_subir=True)
+            elif action == "retry":
+                result = {"archivos_reprocesados":
+                          orchestrator.reprocesar_errores()}
+            else:
+                result = {"reporte": str(orchestrator.generar_reporte())}
+            message = "Tarea completada correctamente."
+            LOG.info("%s Resultado: %s", message, result)
+            with self.state.lock:
+                self.state.result = result
+                self.state.message = message
+        except Exception as exc:
+            LOG.exception("La tarea %s terminó con error.", action)
+            with self.state.lock:
+                self.state.result = {"error": str(exc)}
+                self.state.message = f"La tarea terminó con error: {exc}"
         finally:
-            self.cola.put(FIN)
+            with self.state.lock:
+                self.state.running = False
 
-    def _inicio_tarea(self) -> None:
-        for b in self.botones.values():
-            b.state(["disabled"])
-        self.estado.set("Ejecutando... el navegador abrirá si la tarea lo requiere")
+    def list_invoices(self, query: str, state_filter: str) -> list[dict]:
+        if state_filter and state_filter not in VALID_STATES:
+            raise ValueError("Filtro de estado no válido.")
+        from src.database.repository import Repository
 
-    def _fin_tarea(self) -> None:
-        for b in self.botones.values():
-            b.state(["!disabled"])
-        self.estado.set("En espera")
-        self.txt.insert(tk.END, "-" * 70 + "\n", "INFO")
-        self.txt.see(tk.END)
+        repository = Repository(self.orchestrator.db_path)
+        try:
+            sql = ("SELECT fecha_emision, nit_emisor, nombre_emisor, total, "
+                   "estado, uuid FROM facturas")
+            clauses = []
+            params = []
+            if state_filter:
+                clauses.append("estado = ?")
+                params.append(state_filter)
+            if query:
+                search = f"%{query}%"
+                clauses.append(
+                    "(uuid LIKE ? OR nombre_emisor LIKE ? OR nit_emisor LIKE ? "
+                    "OR fecha_emision LIKE ?)")
+                params.extend((search, search, search, search))
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY id DESC LIMIT 200"
+            return [dict(row) for row in repository.conn.execute(
+                sql, params).fetchall()]
+        finally:
+            repository.close()
 
-    # ------------------------------------------------------------------
-    # Orquestador (se construye en el hilo; la GUI se queda libre)
-    # ------------------------------------------------------------------
-    def _nuevo_orchestrator(self) -> Orchestrator:
-        orch = Orchestrator()
-        headless = bool(self.headless_var.get())
-        orch.settings.setdefault("sat", {})["headless"] = headless
-        dest = orch.settings.setdefault("destination", {})
-        dest.setdefault("browser", {})["headless"] = headless
-        return orch
 
-    def _validar_fechas(self) -> tuple[str | None, str | None]:
-        desde = self.fecha_desde.get().strip() or None
-        hasta = self.fecha_hasta.get().strip() or None
-        for valor in (desde, hasta):
-            if valor and len(valor) != 10:
-                messagebox.showerror("Fecha inválida",
-                                     "Formato esperado: dd/mm/yyyy")
-                return "INVAL", None
-        return desde, hasta
+def make_handler(dashboard: Dashboard):
+    class RequestHandler(BaseHTTPRequestHandler):
+        server_version = "SATDashboard"
+        sys_version = ""
 
-    # ------------------------- acciones -------------------------------
-    def ejecutar_todo(self) -> None:
-        desde, hasta = self._validar_fechas()
-        if desde == "INVAL":
-            return
-        orch = self._nuevo_orchestrator()
-        self._en_hilo(orch.run, desde, hasta)
+        def do_GET(self) -> None:
+            if not self._host_is_local():
+                self._json(403, {"error": "Host no permitido."})
+                return
+            parsed = urlsplit(self.path)
+            if parsed.path in STATIC_ASSETS:
+                asset_path, content_type = STATIC_ASSETS[parsed.path]
+                try:
+                    content = asset_path.read_bytes()
+                except OSError:
+                    LOG.exception("No se pudo leer el recurso %s.", asset_path.name)
+                    self._json(500, {"error": "No se pudo cargar el recurso web."})
+                    return
+                self._send(200, content, content_type)
+            elif parsed.path == "/api/status":
+                params = parse_qs(parsed.query)
+                try:
+                    after_id = max(0, int(params.get("after", ["0"])[0]))
+                except ValueError:
+                    self._json(400, {"error": "Parámetro de registro no válido."})
+                    return
+                self._json(200, dashboard.state.snapshot(after_id))
+            elif parsed.path == "/api/invoices":
+                params = parse_qs(parsed.query)
+                try:
+                    invoices = dashboard.list_invoices(
+                        params.get("q", [""])[0][:120],
+                        params.get("state", [""])[0])
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except Exception:
+                    LOG.exception("No se pudieron consultar las facturas.")
+                    self._json(500, {"error": "No se pudieron consultar las facturas."})
+                    return
+                self._json(200, {"invoices": invoices})
+            else:
+                self._json(404, {"error": "Recurso no encontrado."})
 
-    def solo_procesar(self) -> None:
-        orch = self._nuevo_orchestrator()
-        self._en_hilo(orch.run, None, None, False, True, False)
+        def do_POST(self) -> None:
+            if not self._host_is_local():
+                self._json(403, {"error": "Host no permitido."})
+                return
+            if urlsplit(self.path).path != "/api/tasks":
+                self._json(404, {"error": "Recurso no encontrado."})
+                return
+            origin = self.headers.get("Origin")
+            if origin and origin != f"http://{self.headers.get('Host')}":
+                self._json(403, {"error": "Origen de solicitud no permitido."})
+                return
+            if self.headers.get_content_type() != "application/json":
+                self._json(415, {"error": "Se requiere una solicitud JSON."})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 1 or length > 16384:
+                    raise ValueError("Tamaño de solicitud no válido.")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("El cuerpo de la solicitud debe ser un objeto.")
+                dashboard.start_task(payload)
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except RuntimeError as exc:
+                self._json(409, {"error": str(exc)})
+                return
+            except Exception:
+                LOG.exception("No se pudo iniciar la tarea solicitada.")
+                self._json(500, {"error": "No se pudo iniciar la tarea."})
+                return
+            self._json(202, {"message": "Tarea iniciada."})
 
-    def solo_subir(self) -> None:
-        orch = self._nuevo_orchestrator()
-        self._en_hilo(orch.run, None, None, False, False, True)
+        def _json(self, status: int, data: dict) -> None:
+            self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
 
-    def reprocesar_errores(self) -> None:
-        orch = self._nuevo_orchestrator()
-        self._en_hilo(orch.reprocesar_errores)
+        def _host_is_local(self) -> bool:
+            host = self.headers.get("Host", "").lower()
+            port = self.server.server_port
+            return host in {f"127.0.0.1:{port}", f"localhost:{port}"}
 
-    def generar_reporte(self) -> None:
-        orch = self._nuevo_orchestrator()
-        self._en_hilo(orch.generar_reporte)
+        def _send(self, status: int, content: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "script-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                "base-uri 'none'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, fmt: str, *args) -> None:
+            LOG.debug("HTTP %s - %s", self.address_string(), fmt % args)
+
+    return RequestHandler
 
 
 def main() -> None:
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    dashboard = Dashboard()
+    try:
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 8765), make_handler(dashboard))
+    except OSError:
+        LOG.warning("El puerto 8765 no está disponible; buscando un puerto local.")
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), make_handler(dashboard))
+    server.daemon_threads = True
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"Panel web disponible en {url}. Presiona Ctrl+C para cerrar.")
+    if not webbrowser.open_new_tab(url):
+        LOG.error("No se pudo abrir el navegador automáticamente.")
+        print(f"Abre manualmente esta dirección: {url}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nCerrando el panel web.")
+    finally:
+        server.server_close()
+        logging.getLogger().removeHandler(dashboard.log_handler)
