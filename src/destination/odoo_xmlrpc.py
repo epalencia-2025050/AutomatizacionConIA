@@ -61,7 +61,7 @@ class OdooXmlrpcModule(DestinationModule):
         self.common = rpc.ServerProxy(f"{self.url}/xmlrpc/2/common",
                                       allow_none=True)
         try:
-            version = self.common.version_info()
+            version = self.common.version()
             logger.info("Odoo %s detectado en %s",
                         version.get("server_serie", "?"), self.url)
         except Exception as exc:
@@ -90,9 +90,12 @@ class OdooXmlrpcModule(DestinationModule):
         if not nit and not nombre:
             raise ValueError("La factura no trae emisor (NIT ni nombre)")
 
-        dominio = ["|", ["|", ["vat", "=", nit],
-                    ["vat", "=", nit.replace("-", "")]],
-                    ["name", "=", nombre]]
+        dominio = [
+            "|", "|",
+            ["vat", "=", nit],
+            ["vat", "=", nit.replace("-", "")],
+            ["name", "=", nombre],
+        ]
         filas = self._kw("res.partner", "search_read", [dominio],
                          {"fields": ["id", "name"], "limit": 1})
         if filas:
@@ -132,11 +135,13 @@ class OdooXmlrpcModule(DestinationModule):
                 return ResultadoEnvio.SUBIDA
 
             partner_id = self._resolver_partner(factura)
+            fecha_raw = str(factura.get("fecha_emision") or "").strip()
+            fecha_odoo = fecha_raw[:10] if len(fecha_raw) >= 10 else None
             vals = {
                 "move_type": "in_invoice",
                 "ref": uuid,                     # referencia = FEL UUID
                 "partner_id": partner_id,
-                "invoice_date": str(factura.get("fecha_emision") or "") or None,
+                "invoice_date": fecha_odoo,
                 "invoice_line_ids": [(0, 0, {
                     "name": (f"FEL {factura.get('numero_documento')}"
                              f" / {uuid[:8]}"),
@@ -158,7 +163,11 @@ class OdooXmlrpcModule(DestinationModule):
             # --- adjuntos XML + PDF ---
             for archivo in (xml_path, pdf_path):
                 if archivo and Path(str(archivo)).exists():
-                    self._adjuntar(move_id, Path(archivo))
+                    try:
+                        self._adjuntar(move_id, Path(archivo))
+                    except Exception as exc:   # pylint: disable=broad-except
+                        logger.warning("Factura id=%s creada, pero falló adjunto %s: %s",
+                                       move_id, Path(str(archivo)).name, exc)
 
             return self.verificar(uuid) and ResultadoEnvio.SUBIDA \
                 or ResultadoEnvio.SIN_CONFIRMACION
@@ -173,9 +182,8 @@ class OdooXmlrpcModule(DestinationModule):
     def _adjuntar(self, move_id: int, archivo: Path) -> None:
         self._kw("ir.attachment", "create", [{
             "name": archivo.name,
+            "type": "binary",
             "datas": base64.b64encode(archivo.read_bytes()).decode("ascii"),
-            "mimetype": MIMETYPES.get(archivo.suffix.lower(),
-                                      "application/octet-stream"),
             "res_model": "account.move",
             "res_id": move_id,
         }])
