@@ -27,6 +27,9 @@ def parse_args(argv):
     p.add_argument("--solo-subir", action="store_true",
                    help="Sólo transfiere facturas VALIDADA/PENDIENTE_SUBIDA "
                         "al destino (Fase 3, si está habilitada)")
+    p.add_argument("--desde-correo", action="store_true",
+                   help="Ingesta los XML FEL desde el buzón IMAP configurado "
+                        "en lugar de abrir la Agencia Virtual SAT")
     p.add_argument("--gui", action="store_true",
                    help="Abre el panel web local")
     p.add_argument("--headless", action="store_true",
@@ -51,7 +54,8 @@ def main(argv=None) -> int:
         estado = orchestrator.run(date_from=args.date_from, date_to=args.date_to,
                                   dry_run=args.dry_run,
                                   solo_procesar=args.solo_procesar,
-                                  solo_subir=args.solo_subir)
+                                  solo_subir=args.solo_subir,
+                                  desde_correo=args.desde_correo)
         print("\nRESUMEN: descargados=%s | validos=%s | duplicados=%s | "
               "errores=%s | enviadas=%s | sin_confirmacion=%s"
               % (estado.get("descargas", 0), estado.get("validos", 0),
