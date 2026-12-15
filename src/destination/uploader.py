@@ -52,6 +52,11 @@ class DestinationUploader:
             self.repo.marcar_estado(uuid, "PENDIENTE_SUBIDA")
             xml_path = fila.get("xml_path") or None
             pdf_path = fila.get("pdf_path") or None
+            if "items" not in fila and hasattr(self.repo, "items_por_uuid"):
+                try:
+                    fila = {**fila, "items": self.repo.items_por_uuid(uuid)}
+                except Exception:
+                    pass
             resultado = self.module.enviar(fila, xml_path, pdf_path)
 
             if resultado == ResultadoEnvio.SUBIDA:
