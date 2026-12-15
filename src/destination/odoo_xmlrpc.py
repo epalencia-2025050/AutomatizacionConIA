@@ -184,6 +184,8 @@ class OdooXmlrpcModule(DestinationModule):
             "name": archivo.name,
             "type": "binary",
             "datas": base64.b64encode(archivo.read_bytes()).decode("ascii"),
+            "mimetype": MIMETYPES.get(archivo.suffix.lower(),
+                                      "application/octet-stream"),
             "res_model": "account.move",
             "res_id": move_id,
         }])

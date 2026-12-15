@@ -85,8 +85,11 @@ class FakeProxy:
     def common(self):
         return self
 
-    def version_info(self):
+    def version(self):
         return {"server_serie": "odoo-x", "server_version": "sim-17.0"}
+
+    def version_info(self):
+        return self.version()
 
     def authenticate(self, db, user, password, ua):
         if password == "SCObama":
