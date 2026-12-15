@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Revisión contable | Centro de control DTE</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <div class="brand-mark">DTE</div>
+        <div>
+          <div class="brand-name">Control de facturas</div>
+          <div class="brand-caption">SAT Guatemala</div>
+        </div>
+      </div>
+
+      <div class="nav-label">Panel de trabajo</div>
+      <nav class="nav-list">
+        <a class="nav-item" href="/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Resumen
+        </a>
+        <a class="nav-item" href="/consulta">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Consultar y descargar
+        </a>
+        <a class="nav-item" href="/facturas">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Facturas registradas
+        </a>
+        <a class="nav-item active" href="/revision">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          Revisión contable
+        </a>
+      </nav>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">Clasificación híbrida</div>
+          <h1>Revisión contable</h1>
+          <p class="subtitle">Aprueba o corrige líneas con baja confianza. Cada corrección entrena la memoria para futuras facturas.</p>
+        </div>
+      </header>
+
+      <section class="card" style="margin-bottom: 1.25rem;">
+        <h2 style="margin-top:0;">Agregar categoría contable</h2>
+        <form id="cat-form" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:flex-end;">
+          <div>
+            <label for="cat-codigo">Código</label><br>
+            <input id="cat-codigo" type="text" placeholder="INSUMOS" required>
+          </div>
+          <div>
+            <label for="cat-nombre">Nombre</label><br>
+            <input id="cat-nombre" type="text" placeholder="Insumos de Producción" required>
+          </div>
+          <div>
+            <label for="cat-cuenta">Cuenta Odoo</label><br>
+            <input id="cat-cuenta" type="text" placeholder="5.1.01.02">
+          </div>
+          <button type="submit" class="btn primary">Guardar categoría</button>
+        </form>
+        <p id="cat-msg" class="subtitle" style="margin-top:0.5rem;"></p>
+      </section>
+
+      <section class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+          <h2 style="margin:0;">Líneas pendientes de revisión</h2>
+          <button id="btn-refresh" type="button" class="btn">Actualizar</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Proveedor (NIT)</th>
+                <th>Descripción del ítem</th>
+                <th>Total</th>
+                <th>Confianza</th>
+                <th>Categoría contable</th>
+                <th>Acción</th>
+              </tr>
+            </thead>
+            <tbody id="rev-body">
+              <tr><td colspan="6">Cargando...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    async function cargarRevision() {
+      const tbody = document.getElementById('rev-body');
+      const res = await fetch('/api/revision');
+      const data = await res.json();
+      const items = data.items || [];
+      const cats = data.categorias || [];
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="6">No hay líneas pendientes de revisión manual.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = '';
+      for (const it of items) {
+        const tr = document.createElement('tr');
+        const opts = cats.map(c =>
+          `<option value="${c.id}" ${c.id === it.categoria_id ? 'selected' : ''}>${c.codigo} - ${c.nombre}</option>`
+        ).join('');
+        tr.innerHTML = `
+          <td>${it.nombre_emisor || ''} <small>(${it.nit_emisor || ''})</small></td>
+          <td>${it.descripcion || ''}</td>
+          <td>Q ${Number(it.total || 0).toFixed(2)}</td>
+          <td>${Math.round((it.confianza || 0) * 100)}%</td>
+          <td><select data-item="${it.id}">${opts}</select></td>
+          <td><button type="button" class="btn primary" data-approve="${it.id}">Aprobar y aprender</button></td>
+        `;
+        tbody.appendChild(tr);
+      }
+      tbody.querySelectorAll('button[data-approve]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const itemId = Number(btn.getAttribute('data-approve'));
+          const sel = tbody.querySelector(`select[data-item="${itemId}"]`);
+          const catId = Number(sel.value);
+          btn.disabled = true;
+          await fetch('/api/revision/aprobar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ item_id: itemId, categoria_id: catId, guardar_regla: true }),
+          });
+          await cargarRevision();
+        });
+      });
+    }
+
+    document.getElementById('cat-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const msg = document.getElementById('cat-msg');
+      const res = await fetch('/api/categorias', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          codigo: document.getElementById('cat-codigo').value,
+          nombre: document.getElementById('cat-nombre').value,
+          cuenta_odoo_code: document.getElementById('cat-cuenta').value,
+        }),
+      });
+      const out = await res.json();
+      msg.textContent = out.message || out.error || '';
+      if (res.ok) {
+        ev.target.reset();
+        await cargarRevision();
+      }
+    });
+
+    document.getElementById('btn-refresh').addEventListener('click', cargarRevision);
+    cargarRevision();
+  </script>
+</body>
+</html>

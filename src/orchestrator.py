@@ -89,6 +89,15 @@ class Orchestrator:
                            "errores": estado_proceso.get("errores", 0)})
             logger.info("Resumen por estado en BD: %s", self._repo_resumen())
 
+            # ---- FASE 2B: clasificación contable híbrida ----
+            clasif = self._fase_clasificacion()
+            if clasif.get("total_pendientes", 0) > 0:
+                estado.update({
+                    "clasificados_regla": clasif.get("por_regla", 0),
+                    "clasificados_ia": clasif.get("por_ia", 0),
+                    "revision_manual": clasif.get("revision_manual", 0),
+                })
+
         # ---- FASE 3: transferencia al destino ----
         if not dry_run:
             f3 = self._con_reintentos("Fase 3 (destino)", self._fase_destino)
@@ -162,6 +171,13 @@ class Orchestrator:
         processor = InvoiceProcessor(self.settings, self.files, self._repo)
         conteo = processor.procesar_descargas()
         return conteo
+
+    def _fase_clasificacion(self) -> dict:
+        """Ejecuta el clasificador contable híbrido sobre ítems PENDIENTE."""
+        from src.classification import HybridClassifier
+        self._repo = self._repo or Repository(self.db_path)
+        engine = HybridClassifier(self._repo, self.settings)
+        return engine.clasificar_pendientes()
 
     # ------------------------------------------------------------------
     # FASE 4: recuperación ante errores y reportes

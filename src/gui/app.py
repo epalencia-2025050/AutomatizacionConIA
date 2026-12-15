@@ -17,6 +17,7 @@ STATIC_ASSETS = {
     "/": (Path(__file__).with_name("index.html"), "text/html; charset=utf-8"),
     "/consulta": (Path(__file__).with_name("consulta.html"), "text/html; charset=utf-8"),
     "/facturas": (Path(__file__).with_name("facturas.html"), "text/html; charset=utf-8"),
+    "/revision": (Path(__file__).with_name("revision.html"), "text/html; charset=utf-8"),
     "/styles.css": (Path(__file__).with_name("styles.css"), "text/css; charset=utf-8"),
     "/app.js": (Path(__file__).with_name("app.js"), "application/javascript; charset=utf-8"),
 }
@@ -202,6 +203,88 @@ class Dashboard:
         finally:
             repository.close()
 
+    def get_summary(self) -> dict:
+        from src.database.repository import Repository
+
+        repository = Repository(self.orchestrator.db_path)
+        try:
+            por_estado = repository.resumen()
+            revision = repository.listar_items_revision(limite=1000)
+            categorias = repository.listar_categorias(solo_activas=True)
+            return {
+                "facturas_por_estado": por_estado,
+                "items_pendientes_revision": len(revision),
+                "categorias_activas": len(categorias),
+            }
+        finally:
+            repository.close()
+
+    def list_categories(self) -> list[dict]:
+        from src.database.repository import Repository
+
+        repository = Repository(self.orchestrator.db_path)
+        try:
+            return repository.listar_categorias(solo_activas=True)
+        finally:
+            repository.close()
+
+    def upsert_category(self, payload: dict) -> int:
+        codigo = str(payload.get("codigo") or "").strip().upper()
+        nombre = str(payload.get("nombre") or "").strip()
+        if not codigo or not nombre:
+            raise ValueError("Los campos 'codigo' y 'nombre' son obligatorios.")
+        cuenta_code = str(payload.get("cuenta_odoo_code") or "").strip() or None
+        cuenta_id = payload.get("cuenta_odoo_id")
+        cuenta_id = int(cuenta_id) if cuenta_id not in (None, "") else None
+        descripcion = str(payload.get("descripcion") or "").strip() or None
+
+        from src.database.repository import Repository
+
+        repository = Repository(self.orchestrator.db_path)
+        try:
+            return repository.upsert_categoria(
+                codigo=codigo, nombre=nombre,
+                cuenta_odoo_code=cuenta_code,
+                cuenta_odoo_id=cuenta_id,
+                descripcion=descripcion,
+            )
+        finally:
+            repository.close()
+
+    def list_revision_items(self) -> dict:
+        from src.database.repository import Repository
+
+        repository = Repository(self.orchestrator.db_path)
+        try:
+            return {
+                "items": repository.listar_items_revision(limite=200),
+                "categorias": repository.listar_categorias(solo_activas=True),
+            }
+        finally:
+            repository.close()
+
+    def approve_revision_item(self, payload: dict) -> None:
+        item_id = payload.get("item_id")
+        categoria_id = payload.get("categoria_id")
+        if item_id in (None, "") or categoria_id in (None, ""):
+            raise ValueError("Los campos 'item_id' y 'categoria_id' son obligatorios.")
+        guardar_regla = bool(payload.get("guardar_regla", True))
+        aplicar_proveedor = bool(payload.get("aplicar_a_proveedor", False))
+
+        from src.classification import HybridClassifier
+        from src.database.repository import Repository
+
+        repository = Repository(self.orchestrator.db_path)
+        try:
+            engine = HybridClassifier(repository, self.orchestrator.settings)
+            engine.aprobar_y_aprender(
+                int(item_id), int(categoria_id),
+                guardar_regla=guardar_regla,
+                aplicar_a_proveedor=aplicar_proveedor,
+            )
+        finally:
+            repository.close()
+
 
 def make_handler(dashboard: Dashboard):
     class RequestHandler(BaseHTTPRequestHandler):
@@ -244,6 +327,24 @@ def make_handler(dashboard: Dashboard):
                     self._json(500, {"error": "No se pudieron consultar las facturas."})
                     return
                 self._json(200, {"invoices": invoices})
+            elif parsed.path == "/api/resumen":
+                try:
+                    self._json(200, dashboard.get_summary())
+                except Exception:
+                    LOG.exception("No se pudo generar el resumen.")
+                    self._json(500, {"error": "No se pudo generar el resumen."})
+            elif parsed.path == "/api/categorias":
+                try:
+                    self._json(200, {"categorias": dashboard.list_categories()})
+                except Exception:
+                    LOG.exception("No se pudieron consultar las categorías.")
+                    self._json(500, {"error": "No se pudieron consultar las categorías."})
+            elif parsed.path == "/api/revision":
+                try:
+                    self._json(200, dashboard.list_revision_items())
+                except Exception:
+                    LOG.exception("No se pudieron consultar los ítems en revisión.")
+                    self._json(500, {"error": "No se pudieron consultar los ítems en revisión."})
             else:
                 self._json(404, {"error": "Recurso no encontrado."})
 
@@ -251,7 +352,8 @@ def make_handler(dashboard: Dashboard):
             if not self._host_is_local():
                 self._json(403, {"error": "Host no permitido."})
                 return
-            if urlsplit(self.path).path != "/api/tasks":
+            path = urlsplit(self.path).path
+            if path not in ("/api/tasks", "/api/categorias", "/api/revision/aprobar"):
                 self._json(404, {"error": "Recurso no encontrado."})
                 return
             origin = self.headers.get("Origin")
@@ -268,7 +370,15 @@ def make_handler(dashboard: Dashboard):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("El cuerpo de la solicitud debe ser un objeto.")
-                dashboard.start_task(payload)
+                if path == "/api/tasks":
+                    dashboard.start_task(payload)
+                    self._json(202, {"message": "Tarea iniciada."})
+                elif path == "/api/categorias":
+                    cat_id = dashboard.upsert_category(payload)
+                    self._json(200, {"id": cat_id, "message": "Categoría guardada."})
+                elif path == "/api/revision/aprobar":
+                    dashboard.approve_revision_item(payload)
+                    self._json(200, {"message": "Ítem aprobado y regla aprendida."})
             except (ValueError, json.JSONDecodeError) as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -276,10 +386,9 @@ def make_handler(dashboard: Dashboard):
                 self._json(409, {"error": str(exc)})
                 return
             except Exception:
-                LOG.exception("No se pudo iniciar la tarea solicitada.")
-                self._json(500, {"error": "No se pudo iniciar la tarea."})
+                LOG.exception("Error procesando POST %s.", path)
+                self._json(500, {"error": "No se pudo completar la operación."})
                 return
-            self._json(202, {"message": "Tarea iniciada."})
 
         def _json(self, status: int, data: dict) -> None:
             self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"),
