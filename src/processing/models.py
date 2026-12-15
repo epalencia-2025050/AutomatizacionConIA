@@ -13,7 +13,36 @@ UUID_RE = (r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
 ESTADOS = ("DESCARGADA", "VALIDADA", "PENDIENTE_SUBIDA", "SUBIDA", "ERROR")
 
 TIPOS_DTE = {"FACT", "FCAM", "FESP", "NCRE", "NDEB", "NABN", "RDON", "RECI",
-             "FAAU", "FCAP", "FPEQ"}
+             "FAAU", "FCAP", "FPEQ", "FDON", "CIVA"}
+
+
+class ImpuestoItem(BaseModel):
+    """Un impuesto específico aplicado a una línea de DTE (IVA, PETROLEO, etc.)."""
+
+    nombre_corto: str = ""
+    codigo_unidad_gravable: str = ""
+    monto_gravable: float = 0.0
+    monto_impuesto: float = 0.0
+
+
+class ItemDTE(BaseModel):
+    """Línea individual (<dte:Item>) extraída del XML FEL."""
+
+    numero_linea: int = 1
+    bien_o_servicio: str = ""          # "B" (Bien) | "S" (Servicio)
+    cantidad: float = 1.0
+    unidad_medida: str = ""
+    descripcion: str = ""
+    precio_unitario: float = 0.0
+    precio: float = 0.0
+    descuento: float = 0.0
+    total: float = 0.0
+    monto_gravable_iva: float = 0.0
+    monto_iva: float = 0.0
+    codigo_iva: str = ""               # "1"=gravado 12%, "2"=exento, ""=sin IVA (FPEQ/RDON)
+    otros_impuestos: float = 0.0       # IDP (PETROLEO), timbre, turismo, etc.
+    impuestos: list[ImpuestoItem] = Field(default_factory=list)
+
 
 class FacturaDTE(BaseModel):
     """DTE certificado por un certificador FEL (Infile, Digifact, ...).
@@ -40,7 +69,9 @@ class FacturaDTE(BaseModel):
 
     total: float = 0.0
     iva: float = 0.0
+    otros_impuestos: float = 0.0
     num_items: int = 0
+    items: list[ItemDTE] = Field(default_factory=list)
 
     # ------------------------------------------------------------------
     @field_validator("uuid")

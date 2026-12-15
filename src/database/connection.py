@@ -35,6 +35,58 @@ CREATE TABLE IF NOT EXISTS facturas (
 );
 CREATE INDEX IF NOT EXISTS idx_facturas_estado ON facturas(estado);
 CREATE INDEX IF NOT EXISTS idx_facturas_nit ON facturas(nit_emisor);
+
+CREATE TABLE IF NOT EXISTS categorias_contables (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    codigo TEXT UNIQUE NOT NULL,
+    nombre TEXT NOT NULL,
+    cuenta_odoo_code TEXT,
+    cuenta_odoo_id INTEGER,
+    descripcion TEXT,
+    activa INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS reglas_clasificacion (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nit_emisor TEXT NOT NULL,
+    descripcion_norm TEXT NOT NULL DEFAULT '',
+    categoria_id INTEGER NOT NULL REFERENCES categorias_contables(id),
+    origen TEXT NOT NULL DEFAULT 'MANUAL',
+    confianza REAL NOT NULL DEFAULT 1.0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(nit_emisor, descripcion_norm)
+);
+CREATE INDEX IF NOT EXISTS idx_reglas_nit ON reglas_clasificacion(nit_emisor);
+
+CREATE TABLE IF NOT EXISTS factura_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    factura_id INTEGER NOT NULL REFERENCES facturas(id) ON DELETE CASCADE,
+    uuid TEXT NOT NULL,
+    numero_linea INTEGER NOT NULL,
+    bien_o_servicio TEXT DEFAULT '',
+    cantidad REAL NOT NULL DEFAULT 1.0,
+    unidad_medida TEXT DEFAULT '',
+    descripcion TEXT NOT NULL DEFAULT '',
+    descripcion_norm TEXT NOT NULL DEFAULT '',
+    precio_unitario REAL NOT NULL DEFAULT 0.0,
+    descuento REAL NOT NULL DEFAULT 0.0,
+    monto_gravable_iva REAL NOT NULL DEFAULT 0.0,
+    monto_iva REAL NOT NULL DEFAULT 0.0,
+    codigo_iva TEXT DEFAULT '',
+    otros_impuestos REAL NOT NULL DEFAULT 0.0,
+    impuestos_json TEXT DEFAULT '[]',
+    total REAL NOT NULL DEFAULT 0.0,
+    categoria_id INTEGER REFERENCES categorias_contables(id),
+    confianza REAL,
+    origen_clasificacion TEXT,
+    estado_clasificacion TEXT NOT NULL DEFAULT 'PENDIENTE',
+    motivo_clasificacion TEXT,
+    UNIQUE(uuid, numero_linea)
+);
+CREATE INDEX IF NOT EXISTS idx_items_uuid ON factura_items(uuid);
+CREATE INDEX IF NOT EXISTS idx_items_estado ON factura_items(estado_clasificacion);
 """
 
 
