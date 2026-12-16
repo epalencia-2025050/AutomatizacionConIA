@@ -42,6 +42,10 @@ def main(argv=None) -> int:
         from src.gui.app import main as main_gui
         main_gui()
         return 0
+    from pathlib import Path
+    if (Path(__file__).resolve().parent / "config/empresas.yaml").exists():
+        print("Modo multiempresa activo. Usa python -m src.agent o el panel.")
+        return 1
     orchestrator = Orchestrator()
     if args.headless:
         orchestrator.settings["sat"]["headless"] = True

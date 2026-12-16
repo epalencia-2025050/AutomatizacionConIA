@@ -14,6 +14,7 @@ from src.orchestrator import Orchestrator
 from src.utils.logger import setup_logger
 
 STATIC_ASSETS = {
+    "/agente": (Path(__file__).with_name("agente.html"), "text/html; charset=utf-8"),
     "/": (Path(__file__).with_name("index.html"), "text/html; charset=utf-8"),
     "/consulta": (Path(__file__).with_name("consulta.html"), "text/html; charset=utf-8"),
     "/facturas": (Path(__file__).with_name("facturas.html"), "text/html; charset=utf-8"),
@@ -21,6 +22,7 @@ STATIC_ASSETS = {
     "/app.js": (Path(__file__).with_name("app.js"), "application/javascript; charset=utf-8"),
 }
 LOG = logging.getLogger(__name__)
+COMPANY_FILE = Path(__file__).resolve().parents[2] / "config/empresas.yaml"
 VALID_ACTIONS = {"download", "process", "upload", "retry", "report"}
 VALID_STATES = {"DESCARGADA", "VALIDADA", "PENDIENTE_SUBIDA",
                 "SUBIDA", "ERROR"}
@@ -213,6 +215,14 @@ def make_handler(dashboard: Dashboard):
                 self._json(403, {"error": "Host no permitido."})
                 return
             parsed = urlsplit(self.path)
+            if parsed.path == "/api/agent/setup":
+                self._json(200, {"configured": COMPANY_FILE.exists()})
+                return
+            if COMPANY_FILE.exists() and parsed.path != "/agente":
+                if parsed.path.startswith("/api/"):
+                    self._json(403, {"error": "Usa el agente con tu rol de empresa."})
+                    return
+                parsed = urlsplit("/agente")
             if parsed.path in STATIC_ASSETS:
                 asset_path, content_type = STATIC_ASSETS[parsed.path]
                 try:
@@ -222,6 +232,8 @@ def make_handler(dashboard: Dashboard):
                     self._json(500, {"error": "No se pudo cargar el recurso web."})
                     return
                 self._send(200, content, content_type)
+            elif dashboard is None:
+                self._json(403, {"error": "Reinicia el servidor tras cambiar la configuración."})
             elif parsed.path == "/api/status":
                 params = parse_qs(parsed.query)
                 try:
@@ -251,7 +263,8 @@ def make_handler(dashboard: Dashboard):
             if not self._host_is_local():
                 self._json(403, {"error": "Host no permitido."})
                 return
-            if urlsplit(self.path).path != "/api/tasks":
+            route = urlsplit(self.path).path
+            if route not in ("/api/tasks", "/api/agent", "/api/fel"):
                 self._json(404, {"error": "Recurso no encontrado."})
                 return
             origin = self.headers.get("Origin")
@@ -268,6 +281,29 @@ def make_handler(dashboard: Dashboard):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("El cuerpo de la solicitud debe ser un objeto.")
+                if route in ("/api/agent","/api/fel"):
+                    from src.agent.chat import chat
+                    try:
+                        auth = self.headers.get("Authorization", "")
+                        if not auth.startswith("Bearer "):
+                            raise PermissionError
+                        if route == "/api/fel":
+                            from src.agent.web import dispatch
+                            result = dispatch(payload, auth[7:])
+                        else:
+                            result = chat(payload["code"], auth[7:], payload["message"])
+                    except PermissionError:
+                        self._json(403, {"error": "Comprueba la empresa, la configuración y tu rol."})
+                    except (ValueError, KeyError, TypeError):
+                        self._json(400, {"error": "Revisa la instrucción, fechas y configuración."})
+                    except Exception:
+                        self._json(409, {"error": "Operación sin confirmar. Consulta el historial."})
+                    else:
+                        self._json(200, result)
+                    return
+                if COMPANY_FILE.exists() or dashboard is None:
+                    self._json(403, {"error": "Usa el agente con tu rol de empresa."})
+                    return
                 dashboard.start_task(payload)
             except (ValueError, json.JSONDecodeError) as exc:
                 self._json(400, {"error": str(exc)})
@@ -313,7 +349,7 @@ def make_handler(dashboard: Dashboard):
 
 
 def main() -> None:
-    dashboard = Dashboard()
+    dashboard = None if COMPANY_FILE.exists() else Dashboard()
     try:
         server = ThreadingHTTPServer(
             ("127.0.0.1", 8765), make_handler(dashboard))
@@ -333,4 +369,5 @@ def main() -> None:
         print("\nCerrando el panel web.")
     finally:
         server.server_close()
-        logging.getLogger().removeHandler(dashboard.log_handler)
+        if dashboard:
+            logging.getLogger().removeHandler(dashboard.log_handler)
