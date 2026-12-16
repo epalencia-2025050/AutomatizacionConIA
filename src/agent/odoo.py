@@ -1,0 +1,257 @@
+import base64
+import json
+from http.client import HTTPSConnection
+from urllib.parse import urlsplit
+import xmlrpc.client as rpc
+from decimal import Decimal, ROUND_HALF_UP
+from hashlib import sha256
+
+from .fel import nit, require
+
+
+def cents(amount):
+    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+class Transport(rpc.SafeTransport):
+    # El transporte estándar puede repetir un POST si la conexión se corta.
+    request = rpc.SafeTransport.single_request
+
+    def make_connection(self, host):
+        conn = super().make_connection(host)
+        conn.timeout = 35
+        return conn
+
+
+class ApiError(ConnectionError):
+    """Mensaje controlado sin detalles de la respuesta remota."""
+
+
+class Json2:
+    def __init__(self, company, key):
+        self.host = urlsplit(company.url).hostname
+        self.database = company.database
+        self.key = key
+
+    def request(self, model, method, args, kwargs):
+        payload = dict(kwargs)
+        if method in ("search_read", "search_count"):
+            payload["domain"] = args[0]
+        elif method == "fields_get":
+            payload.update(allfields=args[0], attributes=["type"])
+        elif method == "check_access_rights":
+            method = "has_access"
+            payload.update(operation=args[0], ids=[])
+        elif method == "create" and model in ("account.move","ir.attachment","product.category"):
+            if model == "account.move" and (args[0].get("state") != "draft" or
+                                             args[0].get("move_type") != "in_invoice"):
+                raise PermissionError
+            payload["vals_list"] = [args[0]]
+        else:
+            raise PermissionError
+        conn = HTTPSConnection(self.host, timeout=35)
+        try:
+            conn.request("POST", f"/json/2/{model}/{method}", json.dumps(payload).encode(), {
+                "Authorization": "Bearer "+self.key, "X-Odoo-Database":self.database,
+                "Content-Type":"application/json", "User-Agent":"AgenteFEL/1.0"})
+            response = conn.getresponse()
+            if response.status != 200:
+                reason = {401:"Odoo rechazó la clave. Revisa su vigencia y la base.",
+                          403:"Odoo denegó el acceso. Revisa permisos y plan de API externa.",
+                          404:"Odoo no encontró la base o el método solicitado.",
+                          429:"Odoo limitó temporalmente las solicitudes."}
+                raise ApiError(reason.get(response.status, f"Odoo respondió HTTP {response.status}."))
+            value = json.loads(response.read(50_000_000))
+            if method == "create":
+                if isinstance(value, list) and len(value)==1:
+                    value = value[0]
+                require(type(value) is int and value>0,"ID de Odoo")
+            return value
+        finally:
+            conn.close()
+
+
+class Odoo:
+    def __init__(self, company, *, discover=False, key=None, user=None):
+        self.company = company
+        self.cid = company.company_id
+        require(self.cid is not None or discover, "Falta confirmar la compañía de Odoo")
+        self.key = key or company.secret("ODOO_KEY")
+        common = rpc.ServerProxy(company.url + "/xmlrpc/2/common", transport=Transport())
+        self.version = int(str(common.version()["server_version_info"][0]).removeprefix("saas~"))
+        require(self.version in (19,20), "versión")
+        if self.version == 20:
+            self.api = Json2(company,self.key)
+        else:
+            self.uid = common.authenticate(company.database, user or company.secret("ODOO_USER"), self.key, {})
+            if not self.uid:
+                raise PermissionError
+            self.api = rpc.ServerProxy(company.url + "/xmlrpc/2/object", transport=Transport())
+        if self.cid is None:
+            vat = company.nit
+            formatted = vat[:-1]+"-"+vat[-1]
+            records = self.rows("res.company",[["vat","in",[vat,"GT"+vat,formatted,"GT"+formatted]]],["vat"])
+            require(len(records) == 1 and nit(records[0]["vat"]) == vat, "NIT no único")
+            self.cid = records[0]["id"]
+        row = self.one("res.company", [["id", "=", self.cid]], ["vat"])
+        require(nit(row["vat"] or "") == company.nit, "empresa")
+
+    def call(self, model, method, args, **kwargs):
+        if method not in ("search_read", "search_count", "fields_get", "check_access_rights") and not (
+                self.company.upload and method == "create" and model in ("account.move", "ir.attachment", "product.category")):
+            raise PermissionError
+        if model == "product.category" and method == "create":
+            require(self.company.review_category and args == [dict(company_id=self.cid, name="Productos no encontrados")], "categoría")
+        if self.cid is not None:
+            kwargs["context"] = {"allowed_company_ids": [self.cid], "tracking_disable": True}
+        elif (model,method) != ("res.company","search_read"):
+            raise PermissionError
+        if isinstance(self.api,Json2):
+            return self.api.request(model,method,args,kwargs)
+        return self.api.execute_kw(self.company.database, self.uid, self.key, model, method, args, kwargs)
+
+    def rows(self, model, domain, fields, limit=2):
+        return self.call(model, "search_read", [domain], fields=fields, limit=limit, order="id")
+
+    def supplier_drafts(self, count_only=False):
+        domain = [["company_id","=",self.cid],["move_type","=","in_invoice"],["state","=","draft"]]
+        count = self.call("account.move","search_count",[domain])
+        require(type(count) is int and count >= 0, "conteo de Odoo")
+        if count_only or not count:
+            return count, []
+        items = self.call("account.move","search_read",[domain],order="id desc",limit=100,
+                          fields=["ref","invoice_date","partner_id","currency_id","amount_total"])
+        return count, items
+
+    def one(self, model, domain, fields):
+        rows = self.rows(model, domain, fields)
+        require(len(rows) == 1, model)
+        return rows[0]
+
+    @property
+    def binary_field(self):
+        return "raw" if getattr(self, "version", 19) == 20 else "datas"
+
+    def review_category(self):
+        values = dict(company_id=self.cid, name="Productos no encontrados")
+        filters = [[k, "=", v] for k, v in values.items()]
+        rows = self.rows("product.category", filters, ["id"])
+        if not rows:
+            self.call("product.category", "create", [values])
+        return self.one("product.category", filters, ["id"])["id"]
+
+    def preflight(self):
+        for model, fields in {
+            "account.move": ["state", "ref", "amount_total", "invoice_line_ids"],
+            "account.move.line": ["product_uom_id", "discount", "tax_ids", "price_total"],
+            "ir.attachment": [self.binary_field], "product.product": ["barcode", "default_code", "description_purchase"],
+        }.items():
+            require(set(fields) <= self.call(model, "fields_get", [fields]).keys(), model)
+        for model in ("account.move", "ir.attachment"):
+            require(self.call(model, "check_access_rights", ["create", False]), model)
+
+    def catalog(self):
+        result = []
+        last = 0
+        while True:
+            page = self.rows("product.product", [["company_id", "in", [False, self.cid]],
+                             ["purchase_ok", "=", True], ["id", ">", last]],
+                             ["name", "default_code", "barcode", "description_purchase", "categ_id"], 4000)
+            if not page:
+                return result
+            for p in page:
+                result.append(dict(id=p["id"], name=p["name"], codes=[p["default_code"] or "",
+                                   p["barcode"] or ""], description=p["description_purchase"] or "",
+                                   category=(p["categ_id"] or [0, ""])[1]))
+            last = page[-1]["id"]
+
+    def draft(self, doc, raw, selected, reserve, previous, attachments=None):
+        require(self.company.upload and doc["kind"] == "FACT" and doc["receiver"] == self.company.nit
+                and doc["digest"] == sha256(raw).hexdigest(), "documento")
+        vendor = doc["vendor"]
+        partner = self.one("res.partner", [["company_id", "in", [False, self.cid]],
+                           ["vat", "in", [vendor, "GT"+vendor, vendor[:-1]+"-"+vendor[-1], "GT"+vendor[:-1]+"-"+vendor[-1]]]], ["id"])["id"]
+        currency = self.one("res.currency", [["name", "=", doc["currency"]]], ["id"])["id"]
+        origin = doc["series"] + "-" + doc["serial"]
+        domain = [["company_id", "=", self.cid], "|", ["ref", "=", doc["uuid"]],
+                  "&", ["partner_id", "=", partner], "|", ["invoice_origin", "=", origin],
+                  ["ref", "=", origin]]
+        existing = self.rows("account.move", domain, ["ref"])
+        if existing and not previous:
+            return None
+        vals = dict(company_id=self.cid, move_type="in_invoice", state="draft", auto_post="no", ref=doc["uuid"],
+                    invoice_origin=origin, partner_id=partner, currency_id=currency,
+                    invoice_date=doc["issued"][:10], invoice_line_ids=[])
+        expected_tax = sum(doc["taxes"].values(), Decimal(0))
+        tax_cache = {}
+        if getattr(self, "version", 19) == 20:
+            rounding = self.one("res.currency", [["id", "=", currency]], ["rounding"])["rounding"]
+            require(rounding == 0.01, "precisión monetaria")
+            method = self.one("res.company", [["id", "=", self.cid]],
+                              ["tax_calculation_rounding_method"])["tax_calculation_rounding_method"]
+            expected_tax = cents(expected_tax)
+            require(method == "round_per_line" and
+                    sum(cents(l["taxes"].get("IVA", Decimal(0))) for l in doc["lines"]) == expected_tax,
+                    "redondeo IVA")
+        for line, product in zip(doc["lines"], selected, strict=True):
+            require(set(line["taxes"]) <= {"IVA"}, "tributo")
+            tax_ids = [self.company.taxes[t] for t in line["taxes"]]
+            for tid in tax_ids:
+                if tid not in tax_cache:
+                    tax_cache[tid] = self.one("account.tax", [["company_id", "=", self.cid], ["id", "=", tid],
+                               ["type_tax_use", "=", "purchase"]], ["price_include", "amount", "amount_type"])
+                tax = tax_cache[tid]
+                if getattr(self, "version", 19) == 20:
+                    require(tax["amount_type"] == "percent" and tax["amount"] == 12 and
+                            cents(line["total"] * 12 / 112) == cents(line["taxes"]["IVA"]), "redondeo IVA")
+                require(tax["price_include"], "IVA incluido")
+            require(line["unit"] in self.company.units, "unidad pendiente")
+            values = dict(name=line["description"], quantity=float(line["quantity"]),
+                          product_uom_id=self.company.units[line["unit"]], price_unit=float(line["price"]),
+                          discount=float(100 * line["discount"] / line["gross"]) if line["gross"] else 0.,
+                          tax_ids=[[6, 0, tax_ids]])
+            if product:
+                values["product_id"] = product["id"]
+            vals["invoice_line_ids"].append([0, 0, values])
+        if existing:
+            require(len(existing) == 1 and existing[0]["ref"] == doc["uuid"], "conflicto")
+            mid = existing[0]["id"]
+        else:
+            require(not previous, "creación incierta")
+            reserve()
+            mid = self.call("account.move", "create", [vals])
+        move = self.one("account.move", [["id", "=", mid], ["company_id", "=", self.cid]],
+                        ["state", "amount_total", "amount_tax", "invoice_line_ids", "ref",
+                         "currency_id", "partner_id", "move_type", "invoice_date", "invoice_origin"])
+        require(move["state"] == "draft" and move["ref"] == doc["uuid"] and move["invoice_origin"] == origin
+                and move["partner_id"][0] == partner and move["currency_id"][0] == currency
+                and move["move_type"] == "in_invoice" and move["invoice_date"] == vals["invoice_date"]
+                and Decimal(str(move["amount_total"])) == doc["total"]
+                and Decimal(str(move["amount_tax"])) == expected_tax, "diferencia Odoo")
+        ids = move["invoice_line_ids"]
+        rows = self.rows("account.move.line", [["id", "in", ids]],
+                         ["name", "quantity", "price_unit", "price_total", "product_id", "tax_ids", "product_uom_id"],
+                         len(ids)+1)
+        for row, line, (_, _, expected) in zip(rows, doc["lines"], vals["invoice_line_ids"], strict=True):
+            require(row["name"] == line["description"] and Decimal(str(row["price_total"])) == line["total"] and
+                    Decimal(str(row["quantity"])) == line["quantity"] and
+                    Decimal(str(row["price_unit"])) == line["price"] and
+                    (row["product_id"] or [None])[0] == expected.get("product_id") and
+                    row["product_uom_id"][0] == expected["product_uom_id"] and
+                    sorted(row["tax_ids"]) == sorted(expected["tax_ids"][0][2]), "línea Odoo")
+        for ext, (filename, data) in (attachments or {"xml":(doc["uuid"]+".xml", raw)}).items():
+            require(ext in ("xml","pdf") and (ext != "xml" or data == raw), "adjunto")
+            self.attach(mid, filename, data, ext)
+        return mid
+
+    def attach(self, mid, filename, raw, ext):
+        link = dict(res_model="account.move", res_id=mid, name=filename)
+        filters = [[k, "=", v] for k, v in link.items()]
+        if not self.rows("ir.attachment", filters, ["name"]):
+            self.call("ir.attachment", "create", [dict(**link, type="binary",
+                      company_id=self.cid, **{self.binary_field: base64.b64encode(raw).decode()}, mimetype="application/"+ext)])
+        attachment = self.one("ir.attachment", filters, [self.binary_field])
+        content = attachment[self.binary_field]
+        if isinstance(content, dict):
+            content = content["content"]
+        require(base64.b64decode(content) == raw, "adjunto")
