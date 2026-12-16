@@ -30,4 +30,16 @@ logs/*.log
 .idea/
 .vscode/
 .DS_Store
+data/**/*.db*
+data/*.db*
+data/reports/
+logs/
+var/
+config/empresas.yaml
+config/empresas.yaml.tmp
+.fel-secrets/
+fel-server.zip
+deploy/server.env
+.env.*
+!.env.example
 Thumbs.db

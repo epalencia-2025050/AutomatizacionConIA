@@ -76,6 +76,9 @@ class FakeObject:
 
 
 class FakeProxy:
+    def version(self):
+        return {"server_serie": "19.3"}
+
     """Emula /xmlrpc/2/common + rutas cuenta/objeto."""
 
     def __init__(self, object_endpoint):

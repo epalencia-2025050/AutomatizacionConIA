@@ -1,0 +1,23 @@
+# Copiar como config/empresas.yaml. Estos valores son ficticios.
+- code: EMPRESA
+  nit: "00000000"
+  url: https://example.invalid
+  database: SUSTITUIR
+  company_id: 1  # sustituir con el ID confirmado
+  enabled: false
+  upload: false
+  sat_authorized: false
+  weekday: 0
+  weekly: "02:00"
+  cutoff: 5
+  monthly: "02:00"
+  start: null
+  overlap: 35
+  retention: 30
+  confidence: 0.96
+  model: ""  # Copiar el nombre gemini-... verificado por python -m src.agent.setup_gemini
+  taxes: {} # NombreCorto FEL -> ID impuesto de compra con precio incluido
+  units: {} # UnidadMedida FEL -> ID de unidad de Odoo
+  next_selector: ""
+  empty_selector: ""
+  logout_selector: ""

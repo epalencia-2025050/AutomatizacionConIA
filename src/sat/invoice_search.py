@@ -6,6 +6,7 @@ textos "XML"/"PDF"), lo que reduce dependencia de selectores exactos.
 """
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -122,6 +123,10 @@ class InvoiceSearch:
         return None
 
     def _manual_navigation(self, reason: str) -> None:
+        if self.sat.get("private"):
+            if self._wait_form():
+                return
+            raise SatNavigationError(reason)
         message = (
             f"{reason}\n"
             "Navega manualmente en el navegador abierto hasta "
@@ -197,6 +202,18 @@ class InvoiceSearch:
     # ------------------------------------------------------------------
     def _form_visible(self) -> bool:
         """True si ya estamos en la pantalla CONSULTA DE DTE (en el frame correcto)."""
+        if self.sat.get("private"):
+            for frame in self.page.frames:
+                try:
+                    if all(frame.locator(selector).first.is_visible() for selector in (
+                            'mat-select[name="tipoOperacion"],select[name="tipoOperacion"]',
+                            'input[name="fechaEmisionIni"]','input[name="fechaEmisionFinal"]')):
+                        self.frame = frame
+                        return True
+                except Exception:
+                    continue  # La portada puede reemplazar el iframe al cargar.
+            self.frame = None
+            return False
         if self._detectar_frame() is not None:
             logger.info("Formulario Consultar DTE visible (en iframe)")
             return True
@@ -205,6 +222,16 @@ class InvoiceSearch:
                       'text=Consulta de DTE'):
             if dom.locator(señal).count() > 0:
                 return True
+        return False
+
+    def _wait_form(self):
+        deadline = time.monotonic() + self.sat["timeouts"]["default_ms"] * 2 / 1000
+        while time.monotonic() < deadline:
+            if self._form_visible():
+                return True
+            if self.page.is_closed() or "login.jsf" in self.page.url:
+                raise SatNavigationError("La sesión SAT terminó al abrir Consultar DTE.")
+            self.page.wait_for_timeout(250)
         return False
 
     def _checar_sesion(self) -> None:
@@ -231,6 +258,8 @@ class InvoiceSearch:
             pass
 
     def _dump_diagnostico(self, dom, nombre: str) -> None:
+        if self.sat.get("private"):
+            return
         """Guarda el HTML del frame en logs/<nombre>.html para calibrar."""
         try:
             Path("logs").mkdir(exist_ok=True)
@@ -486,13 +515,43 @@ class InvoiceSearch:
         except Exception:
             return fecha
 
+    def _select_received(self, timeout):
+        from playwright.sync_api import expect
+        received = re.compile(r"\brecibidos?\b",re.I)
+        for _ in range(2):
+            if not self._wait_form():
+                raise SatNavigationError("El formulario de Consultar DTE no terminó de cargar.")
+            dom = self.frame
+            try:
+                mat = dom.locator('mat-select[name="tipoOperacion"]').first
+                if not mat.is_visible():
+                    select = dom.locator('select[name="tipoOperacion"]').first
+                    select.select_option(label="Recibidos", timeout=timeout)
+                    expect(select.locator("option:checked")).to_have_text(received,timeout=timeout)
+                    return dom
+                expect(mat).to_be_enabled(timeout=timeout)
+                if not received.search(mat.inner_text(timeout=3000)):
+                    mat.click(timeout=timeout)
+                    option = dom.locator("mat-option:visible").filter(has_text=received).first
+                    option.click(timeout=timeout)
+                expect(mat).to_have_text(received,timeout=5000)
+                self.page.wait_for_timeout(350)
+                if received.search(mat.inner_text(timeout=3000)):
+                    return dom
+            except Exception:
+                if not self.page.is_closed():
+                    self.page.keyboard.press("Escape")
+                    self.page.wait_for_timeout(500)
+        raise SatNavigationError("No se pudo confirmar la opción Recibidos en Consultar DTE.")
+
     def apply_filters(self, date_from: str, date_to: str,
                       tipo_operacion: str = "Recibidos") -> None:
         """Fechas (dd/MM/yyyy) y tipo de operación 'Recibidos'."""
         timeout = self.sat["timeouts"]["default_ms"]
         date_from, date_to = self._respetar_rango_sat(date_from, date_to)
         facs = self.sel["filtros"]
-        dom = self._frame_activo() or self.page
+        private = self.sat.get("private")
+        dom = self._select_received(timeout) if private else self._frame_activo() or self.page
         logger.info("Operando en %s",
                     f"iframe: {self.frame.url}" if self.frame
                     else "documento principal")
@@ -502,7 +561,7 @@ class InvoiceSearch:
         try:
             mat = dom.locator(facs.get("tipo_operacion_mat")
                               or 'mat-select[name="tipoOperacion"]').first
-            if mat.count() > 0:
+            if not private and mat.count() > 0:
                 mat.click(timeout=timeout)
                 # Esperar a que el panel de opciones de Angular Material esté visible en el DOM
                 opt_locator = dom.locator("mat-option:has-text('Recibidos')").first
@@ -740,6 +799,8 @@ class InvoiceSearch:
         except PWTimeout:
             logger.info("La consulta no devolvió filas visibles (se esperaron "
                         "%s s para la tabla)", timeout * 2 / 1000)
+            if self.sat.get("private"):
+                return []
             try:   # diagnóstico: ¿la tabla existe sin filas? dump DOM
                 Path("logs").mkdir(exist_ok=True)
                 Path("logs/results_dom.html").write_text(
@@ -775,7 +836,7 @@ class InvoiceSearch:
             })
 
         logger.info("DTE leídos de la consulta: %s", len(self.results))
-        if self.results:
+        if self.results and not self.sat.get("private"):
             try:   # volcado de apoyo para calibrar botones de descarga
                 Path("logs/results_dom.html").parent.mkdir(exist_ok=True)
                 Path("logs/results_dom.html").write_text(dom.content() or "",

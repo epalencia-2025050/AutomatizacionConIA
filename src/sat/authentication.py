@@ -38,8 +38,11 @@ class SatAuthentication:
         autorizado' aunque se parezca logueado; en ese caso se limpia
         la sesión y se loguea desde cero, todo automático.
         """
-        nit = os.getenv("SAT_NIT", "").strip()
-        password = os.getenv("SAT_PASSWORD", "")
+        if hasattr(self, "credentials"):
+            nit, password = self.credentials()
+        else:
+            nit = os.getenv("SAT_NIT", "").strip()
+            password = os.getenv("SAT_PASSWORD", "")
         if not nit or not password:
             raise ValueError(
                 "Faltan SAT_NIT o SAT_PASSWORD. Configúralos en "
@@ -93,9 +96,7 @@ class SatAuthentication:
             self._wait_for_human_mfa()
             # tras el 2FA se debe completar el redirect del menú principal
         elif outcome == "cred_error":
-            detail = self._error_text()
-            self.page.screenshot(path=f"logs/login_error_{int(time.time())}.png")
-            raise PermissionError(f"Login rechazado por la SAT: {detail}")
+            raise PermissionError("Login rechazado por la SAT")
         else:
             # outcome 'unknown': el portal no completó el login a tiempo.
             # Suele pasar al re-loguear muy rápido tras cerrar el proceso
@@ -192,6 +193,8 @@ class SatAuthentication:
             logger.warning("No se pudieron limpiar cookies: %s", exc)
 
     def _fill_credentials(self, nit: str, password: str, timeout: int) -> None:
+        if hasattr(self, "credentials") and not self.page.url.startswith("https://farm3.sat.gob.gt/"):
+            raise PermissionError("Origen SAT inesperado")
         self.page.fill(self.sel["username_input"], nit, timeout=timeout)
         self.page.fill(self.sel["password_input"], password, timeout=timeout)
         logger.info("Enviando credenciales...")
@@ -215,6 +218,23 @@ class SatAuthentication:
         return "unknown"
 
     def _wait_for_human_mfa(self) -> None:
+        if hasattr(self, "web_mfa"):
+            from urllib.parse import urlsplit
+            origin = urlsplit(self.page.url)
+            if (origin.scheme, origin.netloc, origin.path) != ("https","farm3.sat.gob.gt","/menu/login.jsf"):
+                raise PermissionError("Origen de segundo factor inesperado")
+            code = self.web_mfa(int(self.sat["timeouts"]["mfa_s"]))
+            if self.page.url != origin.geturl():
+                raise PermissionError("Sesión cambiada")
+            self.page.locator(self.sel["mfa_input"]).first.fill(code,timeout=5000)
+            self.page.locator(self.sel["mfa_submit"]).first.click(timeout=5000)
+            try:
+                self.page.wait_for_url(lambda url: "login.jsf" not in url,timeout=30000)
+            except Exception:
+                raise PermissionError("Autorización SAT sin confirmar") from None
+            return
+        if hasattr(self, "credentials") and self.browser.headless:
+            raise PermissionError("MFA")
         """Intervención humana: el usuario escribe el código 2FA en el navegador."""
         seconds = int(self.sat["timeouts"]["mfa_s"])
         deadline = time.time() + seconds
@@ -231,7 +251,8 @@ class SatAuthentication:
             root = Path(__file__).resolve().parents[2]
             settings = _yaml.safe_load(open(root / "config" / "settings.yaml",
                                             encoding="utf-8"))
-            EmailSender(settings).alerta_2fa()
+            if not hasattr(self, "credentials"):
+                EmailSender(settings).alerta_2fa()
         except Exception:
             logger.debug("Alerta 2FA por correo no enviada (sin config)")
         while time.time() < deadline:
@@ -245,7 +266,6 @@ class SatAuthentication:
                 logger.info("2FA completado; continuando")
                 return
             time.sleep(1.0)
-        self.page.screenshot(path=f"logs/mfa_timeout_{int(time.time())}.png")
         raise TimeoutError("El código de 2FA no se ingresó a tiempo")
 
     def _error_text(self) -> str:

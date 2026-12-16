@@ -88,7 +88,9 @@ class XmlReader:
             tree = etree.parse(str(xml_path),          # noqa: S320 (datos confiables de SAT)
                                parser=etree.XMLParser(resolve_entities=False,
                                                       no_network=True,
-                                                      huge_tree=True))
+                                                      huge_tree=False))
+            if tree.docinfo.doctype:
+                return {"error": "DTD no permitido"}
             root = tree.getroot()
         except (etree.XMLSyntaxError, OSError) as exc:
             return {"error": f"XML inválido o ilegible: {type(exc).__name__}"}

@@ -58,6 +58,8 @@ class OdooXmlrpcModule(DestinationModule):
         if not user or not password:
             raise ValueError("DEST_USER y DEST_PASSWORD deben ir en .env")
 
+        if not self.url.startswith("https://"):
+            raise ValueError("Odoo requiere HTTPS")
         self.common = rpc.ServerProxy(f"{self.url}/xmlrpc/2/common",
                                       allow_none=True)
         try:
@@ -75,7 +77,7 @@ class OdooXmlrpcModule(DestinationModule):
         self._password = password
         self.models = rpc.ServerProxy(f"{self.url}/xmlrpc/2/object",
                                       allow_none=True)
-        logger.info("Autenticado en Odoo (uid=%s, bd=%s)", uid, self.db)
+        logger.info("Autenticado en Odoo")
 
     # ------------------------------------------------------------------
     def _kw(self, model: str, method: str, args: list,
@@ -152,8 +154,7 @@ class OdooXmlrpcModule(DestinationModule):
             if vals["invoice_date"] in ("", "None"):
                 vals.pop("invoice_date")
 
-            if self.cfg.get("publicar", False):
-                vals["state"] = "posted"   # opcional: contabilizada directa
+            vals["state"] = "draft"
 
             move_id = self._kw("account.move", "create", [vals])
             move_id = int(move_id[0] if isinstance(move_id, list) else move_id)
