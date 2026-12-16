@@ -1,0 +1,72 @@
+name: fel
+x-common: &common
+  build: .
+  image: fel-agent:local
+  restart: unless-stopped
+  init: true
+  user: "10001:10001"
+  read_only: true
+  tmpfs:
+    - /tmp:size=512m,mode=1777
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - data:/data
+  environment:
+    FEL_SERVER: "1"
+    FEL_DATA: /data
+    FEL_MASTER_FILE: /run/secrets/master
+    FEL_BOOTSTRAP_FILE: /run/secrets/bootstrap
+    FEL_ORIGIN: https://${FEL_DOMAIN:?Define FEL_DOMAIN}
+    FEL_BIND: 0.0.0.0
+    FEL_ODOO_HOSTS: ${FEL_ODOO_HOSTS:?Define FEL_ODOO_HOSTS}
+  logging:
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  web:
+    <<: *common
+    secrets: [master, bootstrap]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 10s
+  worker:
+    <<: *common
+    secrets: [master]
+    shm_size: 1gb
+    stop_grace_period: 60s
+    command: ["python","-m","src.agent.worker"]
+    healthcheck:
+      test: ["CMD","python","-c","from src.agent.worker import healthy; raise SystemExit(not healthy())"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 30s
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80","443:443"]
+    environment:
+      FEL_DOMAIN: ${FEL_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+
+secrets:
+  master:
+    file: ./.fel-secrets/master
+  bootstrap:
+    file: ./.fel-secrets/bootstrap
+volumes:
+  data:
+  certificates:
+  caddy_config:

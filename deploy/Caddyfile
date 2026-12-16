@@ -1,0 +1,6 @@
+{$FEL_DOMAIN} {
+    header Strict-Transport-Security "max-age=31536000"
+    reverse_proxy web:8080 {
+        header_up X-Real-IP {remote_host}
+    }
+}

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Acceso · Agente FEL</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.5 system-ui;color:#193449;background:#eef4f7;margin:0}
+main{max-width:480px;margin:6vh auto;padding:30px;background:white;border:1px solid #d7e1e8;border-radius:18px}
+b{color:#08695e}h1{margin:8px 0}label,input,button{display:block;width:100%;font:inherit}
+label{margin:10px 0;font-weight:600}input,button{padding:10px 12px;border-radius:9px;border:1px solid #bbccd7}
+button{cursor:pointer;background:#08695e;color:white;margin-top:18px}#toggle{color:#08695e;background:white}p{color:#486377}#error{color:#9e301a}
+</style>
+<main><b>FEL · Guatemala</b><h1 id="title">Iniciar sesión</h1>
+<p>Consulta y administra los documentos de tu empresa.</p>
+<form><label>Empresa<input name="code" value="EMPRESA" required pattern="[A-Za-z][A-Za-z0-9_]{0,30}"></label>
+<label>Usuario<input name="login" autocomplete="username" required minlength="3"></label>
+<label>Contraseña<input name="password" type="password" autocomplete="current-password" required minlength="12"></label>
+<div hidden id="new">
+<label>Código de instalación del servidor<input type="password" name="bootstrap" autocomplete="off"></label>
+<label>Razón social<input name="name"></label><label>NIT sin guion<input name="nit"></label>
+<label>Dominio autorizado de Odoo<input name="host" placeholder="empresa.odoo.com"></label>
+<label>Base de datos de Odoo<input name="database"></label>
+<p>Usa una contraseña de al menos 12 caracteres para el administrador de esta empresa.</p></div>
+<button id="submit">Entrar</button><p id="error" role="alert"></p></form>
+<button id="toggle">Registrar empresa</button></main>
+<script>
+const el=id=>document.getElementById(id)
+el('toggle').onclick=()=>{
+ const create=el('new').hidden
+ el('new').hidden=!create
+ el('title').textContent=create?'Registrar empresa':'Iniciar sesión'
+ el('toggle').textContent=create?'Volver al acceso':'Registrar empresa'
+ el('submit').textContent=create?'Crear administrador':'Entrar'
+ document.querySelectorAll('#new input').forEach(i=>i.required=create)
+}
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault()
+ el('submit').disabled=true
+ try{
+ const body=Object.fromEntries(new FormData(e.target))
+ body.create=!el('new').hidden
+ const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ if(r.ok)location.replace('/agente')
+ else el('error').textContent=(await r.json()).error
+ }catch{el('error').textContent='No se puede conectar al servidor.'}
+ finally{el('submit').disabled=false}
+}
+</script></html>
