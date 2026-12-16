@@ -1,5 +1,9 @@
 # Automatización de Facturas DTE (SAT Guatemala → Odoo)
 
+**Servidor Linux con Docker.** Sigue [la guía de despliegue web](SERVIDOR.md) para usar el portal HTTPS, los usuarios por empresa y el procesador permanente. El servidor utiliza su propia base de datos. Las instrucciones de escritorio que siguen quedan para la instalación anterior.
+
+Para el agente multiempresa con chat, calendario semanal y corte mensual, consulta el [manual FEL](MANUAL_FEL.md). Las instrucciones siguientes corresponden al flujo anterior de una empresa. No programes ambos para las mismas facturas.
+
 Herramienta local para **descargar facturas electrónicas (DTE) desde la Agencia Virtual del SAT Guatemala**, validar sus archivos XML en una base de datos local y **subirlas automáticamente a Odoo** en borrador (evitando duplicados).
 
 ---
