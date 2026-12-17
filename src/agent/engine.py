@@ -88,7 +88,7 @@ def process(company, db, file, gateway, products, report, preview=False):
     query("UPDATE invoices SET document=?,path=? WHERE uuid=?", (json.dumps(doc,default=str),str(file),uid))
     state, move = "preview" if preview else "local", None
     if company.upload and not preview:
-        require(doc["kind"] == "FACT", "tipo DTE pendiente")
+        require(doc["kind"] in ("FACT", "FCAM", "FPEQ", "NCRE"), "tipo DTE pendiente")
         if company.review_category and None in selected and getattr(gateway, "version", None) == 20:
             try:
                 doc["review_category_id"] = gateway.review_category()

@@ -44,7 +44,7 @@ class Json2:
             payload.update(operation=args[0], ids=[])
         elif method == "create" and model in ("account.move","ir.attachment","product.category"):
             if model == "account.move" and (args[0].get("state") != "draft" or
-                                             args[0].get("move_type") != "in_invoice"):
+                                             args[0].get("move_type") not in ("in_invoice", "in_refund")):
                 raise PermissionError
             payload["vals_list"] = [args[0]]
         else:
@@ -166,8 +166,10 @@ class Odoo:
             last = page[-1]["id"]
 
     def draft(self, doc, raw, selected, reserve, previous, attachments=None):
-        require(self.company.upload and doc["kind"] == "FACT" and doc["receiver"] == self.company.nit
+        require(self.company.upload and doc["kind"] in ("FACT", "FCAM", "FPEQ", "NCRE")
+                and doc["receiver"] == self.company.nit
                 and doc["digest"] == sha256(raw).hexdigest(), "documento")
+        move_type = "in_refund" if doc["kind"] == "NCRE" else "in_invoice"
         vendor = doc["vendor"]
         partner = self.one("res.partner", [["company_id", "in", [False, self.cid]],
                            ["vat", "in", [vendor, "GT"+vendor, vendor[:-1]+"-"+vendor[-1], "GT"+vendor[:-1]+"-"+vendor[-1]]]], ["id"])["id"]
@@ -179,7 +181,7 @@ class Odoo:
         existing = self.rows("account.move", domain, ["ref"])
         if existing and not previous:
             return None
-        vals = dict(company_id=self.cid, move_type="in_invoice", state="draft", auto_post="no", ref=doc["uuid"],
+        vals = dict(company_id=self.cid, move_type=move_type, state="draft", auto_post="no", ref=doc["uuid"],
                     invoice_origin=origin, partner_id=partner, currency_id=currency,
                     invoice_date=doc["issued"][:10], invoice_line_ids=[])
         expected_tax = sum(doc["taxes"].values(), Decimal(0))
@@ -225,7 +227,7 @@ class Odoo:
                          "currency_id", "partner_id", "move_type", "invoice_date", "invoice_origin"])
         require(move["state"] == "draft" and move["ref"] == doc["uuid"] and move["invoice_origin"] == origin
                 and move["partner_id"][0] == partner and move["currency_id"][0] == currency
-                and move["move_type"] == "in_invoice" and move["invoice_date"] == vals["invoice_date"]
+                and move["move_type"] == move_type and move["invoice_date"] == vals["invoice_date"]
                 and Decimal(str(move["amount_total"])) == doc["total"]
                 and Decimal(str(move["amount_tax"])) == expected_tax, "diferencia Odoo")
         ids = move["invoice_line_ids"]
