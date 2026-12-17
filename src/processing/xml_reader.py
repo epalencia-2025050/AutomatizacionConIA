@@ -23,7 +23,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from src.processing.models import FacturaDTE
+from src.processing.models import FacturaDTE, ImpuestoItem, ItemDTE
 
 logger = logging.getLogger(__name__)
 
@@ -88,9 +88,7 @@ class XmlReader:
             tree = etree.parse(str(xml_path),          # noqa: S320 (datos confiables de SAT)
                                parser=etree.XMLParser(resolve_entities=False,
                                                       no_network=True,
-                                                      huge_tree=False))
-            if tree.docinfo.doctype:
-                return {"error": "DTD no permitido"}
+                                                      huge_tree=True))
             root = tree.getroot()
         except (etree.XMLSyntaxError, OSError) as exc:
             return {"error": f"XML inválido o ilegible: {type(exc).__name__}"}
@@ -114,6 +112,7 @@ class XmlReader:
         if emisor is None or datos_generales is None:
             return {"error": "XML sin bloques Emisor/DatosGenerales"}
 
+        items = self._extract_items(root)
         raw = {"nit_emisor": emisor.get("NITEmisor") or "",
                "nombre_emisor": (emisor.get("NombreEmisor") or
                                  emisor.get("NombreComercial") or "").strip(),
@@ -125,17 +124,28 @@ class XmlReader:
                "fecha_emision": datos_generales.get("FechaHoraEmision") or "",
                "moneda": datos_generales.get("CodigoMoneda") or "GTQ",
                "xml_path": str(Path(xml_path.resolve()).as_posix()),
-               "num_items": len(find_all_local(root, "Item"))}
+               "num_items": len(items),
+               "items": items}
         total = parse_decimal(total_nodo.text if total_nodo is not None else None)
         raw["total"] = total if total is not None else 0.0
 
-        # Impuesto total registrado (IVA, si existe)
+        # Impuestos totales registrados (IVA y otros como PETROLEO/IDP)
+        otros_imp_total = 0.0
         for ti in find_all_local(root, "TotalImpuesto"):
-            nombre = (ti.get("NombreCorto") or "").upper()
+            nombre = (ti.get("NombreCorto") or "").strip().upper()
+            monto = parse_decimal(ti.get("TotalMontoImpuesto"))
+            if monto is None:
+                continue
             if nombre in ("IVA", "VCOR", "IVA-12"):
-                if (v := parse_decimal(ti.get("TotalMontoImpuesto"))) is not None:
-                    raw["iva"] = v
-                break
+                raw["iva"] = monto
+            else:
+                otros_imp_total += monto
+        if "iva" not in raw and items:
+            raw["iva"] = round(sum(i.monto_iva for i in items), 6)
+        raw["otros_impuestos"] = round(
+            otros_imp_total if otros_imp_total else sum(i.otros_impuestos for i in items),
+            6,
+        )
 
         uuid, serie_autorizacion, fecha_cert = self._localiza_uuid(root)
         raw["uuid"] = uuid
@@ -151,6 +161,76 @@ class XmlReader:
             return FacturaDTE(**raw)
         except Exception as exc:
             return {"error": f"Datos inválidos: {exc}"}
+
+    # ------------------------------------------------------------------
+    def _extract_items(self, root) -> list[ItemDTE]:
+        """Extrae todas las líneas (<dte:Item>) y sus impuestos por línea."""
+        items: list[ItemDTE] = []
+
+        def _text(parent, tag: str) -> str:
+            node = find_local(parent, tag)
+            return (node.text or "").strip() if node is not None else ""
+
+        def _num(parent, tag: str, default: float = 0.0) -> float:
+            node = find_local(parent, tag)
+            val = parse_decimal(node.text if node is not None else None)
+            return val if val is not None else default
+
+        for idx, item_el in enumerate(find_all_local(root, "Item"), start=1):
+            num_linea_raw = item_el.get("NumeroLinea")
+            try:
+                numero_linea = int(num_linea_raw) if num_linea_raw else idx
+            except ValueError:
+                numero_linea = idx
+
+            impuestos: list[ImpuestoItem] = []
+            monto_gravable_iva = 0.0
+            monto_iva = 0.0
+            codigo_iva = ""
+            otros_impuestos = 0.0
+
+            for imp_el in find_all_local(item_el, "Impuesto"):
+                nombre = _text(imp_el, "NombreCorto").upper()
+                codigo = _text(imp_el, "CodigoUnidadGravable")
+                gravable = _num(imp_el, "MontoGravable", 0.0)
+                monto = _num(imp_el, "MontoImpuesto", 0.0)
+                impuestos.append(ImpuestoItem(
+                    nombre_corto=nombre,
+                    codigo_unidad_gravable=codigo,
+                    monto_gravable=gravable,
+                    monto_impuesto=monto,
+                ))
+                if nombre in ("IVA", "VCOR", "IVA-12"):
+                    monto_gravable_iva += gravable
+                    monto_iva += monto
+                    if codigo:
+                        codigo_iva = codigo
+                else:
+                    otros_impuestos += monto
+
+            cantidad = _num(item_el, "Cantidad", 1.0)
+            precio_unit = _num(item_el, "PrecioUnitario", 0.0)
+            precio = _num(item_el, "Precio", precio_unit * cantidad)
+            descuento = _num(item_el, "Descuento", 0.0)
+            total_linea = _num(item_el, "Total", max(precio - descuento, 0.0))
+
+            items.append(ItemDTE(
+                numero_linea=numero_linea,
+                bien_o_servicio=(item_el.get("BienOServicio") or "").strip().upper(),
+                cantidad=cantidad,
+                unidad_medida=_text(item_el, "UnidadMedida"),
+                descripcion=_text(item_el, "Descripcion"),
+                precio_unitario=precio_unit,
+                precio=precio,
+                descuento=descuento,
+                total=total_linea,
+                monto_gravable_iva=round(monto_gravable_iva, 6),
+                monto_iva=round(monto_iva, 6),
+                codigo_iva=codigo_iva,
+                otros_impuestos=round(otros_impuestos, 6),
+                impuestos=impuestos,
+            ))
+        return items
 
     # ------------------------------------------------------------------
     def _localiza_uuid(self, root) -> tuple[str, str, str]:

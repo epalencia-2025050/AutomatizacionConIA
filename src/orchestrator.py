@@ -55,22 +55,30 @@ class Orchestrator:
     # ------------------------------------------------------------------
     def run(self, date_from: str = None, date_to: str = None,
             dry_run: bool = False, solo_procesar: bool = False,
-            solo_subir: bool = False) -> dict:
+            solo_subir: bool = False, desde_correo: bool = False) -> dict:
         setup_logger()
         sat = self.settings["sat"]
         rango = self._normalizar_fechas(date_from, date_to, sat)
         estado = {"descargas": 0, "validos": 0, "duplicados": 0, "errores": 0,
                   "enviadas": 0, "sin_confirmacion": 0}
 
-        logger.info("=== INICIO === %s | dry_run=%s solo_procesar=%s solo_subir=%s",
-                    rango, dry_run, solo_procesar, solo_subir)
+        logger.info("=== INICIO === %s | dry_run=%s solo_procesar=%s "
+                    "solo_subir=%s desde_correo=%s",
+                    rango, dry_run, solo_procesar, solo_subir, desde_correo)
 
         # ---- FASE 6: backup diario de la BD ----
         self._backup_bd()
 
+        usar_correo = desde_correo or bool(
+            (self.settings.get("mail_inbox") or {}).get("activar", False)
+        )
         if not solo_procesar and not solo_subir:
-            estado["descargas"] = self._con_reintentos(
-                "Fase 1 (SAT)", self._fase_sat, sat, rango, dry_run)
+            if usar_correo:
+                estado["descargas"] = self._con_reintentos(
+                    "Fase 1 (Correo IMAP)", self._fase_correo)
+            else:
+                estado["descargas"] = self._con_reintentos(
+                    "Fase 1 (SAT)", self._fase_sat, sat, rango, dry_run)
 
         # ---- FASE 2: procesamiento y almacenamiento ----
         if not dry_run and not solo_subir:
@@ -80,6 +88,15 @@ class Orchestrator:
                            "duplicados": estado_proceso.get("duplicados", 0),
                            "errores": estado_proceso.get("errores", 0)})
             logger.info("Resumen por estado en BD: %s", self._repo_resumen())
+
+            # ---- FASE 2B: clasificación contable híbrida ----
+            clasif = self._fase_clasificacion()
+            if clasif.get("total_pendientes", 0) > 0:
+                estado.update({
+                    "clasificados_regla": clasif.get("por_regla", 0),
+                    "clasificados_ia": clasif.get("por_ia", 0),
+                    "revision_manual": clasif.get("revision_manual", 0),
+                })
 
         # ---- FASE 3: transferencia al destino ----
         if not dry_run:
@@ -141,11 +158,37 @@ class Orchestrator:
                 return len(downloader.download_all(resultados))
             return 0
 
+    def _fase_correo(self) -> int:
+        """Ingesta automática de XML FEL desde buzón IMAP hacia downloads."""
+        from src.mail.inbox_reader import InboxReader
+        self._repo = self._repo or Repository(self.db_path)
+        reader = InboxReader(self.settings, self.files.downloads_dir, repo=self._repo)
+        stats = reader.descargar_xmls()
+        return int(stats.get("xml_guardados", 0))
+
     def _fase_procesamiento(self) -> dict:
         self._repo = Repository(self.db_path)
         processor = InvoiceProcessor(self.settings, self.files, self._repo)
         conteo = processor.procesar_descargas()
         return conteo
+
+    def _fase_clasificacion(self) -> dict:
+        """Ejecuta el clasificador contable híbrido (Reglas/Caché + Gemini batch)."""
+        import os
+        from src.classification import GeminiBatchProvider, HybridClassifier
+
+        self._repo = self._repo or Repository(self.db_path)
+        cfg = (self.settings.get("classification") or {})
+        provider = None
+        if (cfg.get("proveedor_ia") or "").strip().lower() == "gemini":
+            api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+            if api_key:
+                provider = GeminiBatchProvider(
+                    api_key=api_key,
+                    model=(cfg.get("modelo_ia") or "gemini-2.5-flash").strip(),
+                )
+        engine = HybridClassifier(self._repo, self.settings, provider=provider)
+        return engine.clasificar_pendientes()
 
     # ------------------------------------------------------------------
     # FASE 4: recuperación ante errores y reportes

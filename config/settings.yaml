@@ -56,6 +56,29 @@ notifications:
     smtp_port: 465
     usar_tls: true
   # Credenciales van en .env: MAIL_USER, MAIL_PASS, MAIL_TO
+
+# ===================================== INGESTA POR CORREO IMAP ==========
+mail_inbox:
+  activar: false              # true para descargar XML FEL desde buzón IMAP
+  imap_host: "imap.gmail.com" # Outlook/M365: outlook.office365.com
+  imap_port: 993
+  usar_ssl: true
+  timeout_s: 30
+  carpeta_entrada: "INBOX"
+  carpeta_procesados: "Procesados"
+  carpeta_errores: "Errores"
+  solo_no_leidos: true
+  max_correos_por_corrida: 500
+  mover_correos: false
+  # Credenciales en .env: INBOX_USER, INBOX_PASS (respaldo: MAIL_USER/MAIL_PASS)
+
+# ===================================== CLASIFICACION HIBRIDA ============
+classification:
+  proveedor_ia: "none"        # none | gemini
+  modelo_ia: "gemini-2.5-flash"
+  umbral_confianza: 0.85
+  tamano_lote_ia: 50
+  categoria_por_revisar: "POR_CLASIFICAR"
 # ========================================================================
 # ========================================================================
 
@@ -77,7 +100,12 @@ destination:
   xmlrpc:
     db: "contasjmg"      # nombre de la BD en tu instancia (DEST_DB en .env también vale)
     crear_partner: true  # crea al proveedor si el NIT no existe en Odoo
-    publicar: false      # false = queda en borrador para revisión humana             # odoo | generico
+    publicar: false      # false = queda en borrador para revisión humana
+    solo_xml: false      # true = adjunta sólo XML (omite PDF)
+    tamano_lote: 50      # facturas por llamada en envío masivo
+    tax_iva_id: null     # ID de impuesto IVA 12% Compras en Odoo (account.tax)
+    tax_exento_id: null  # ID de impuesto Exento/0% en Odoo (opcional)
+    precio_incluye_iva: false
   timeouts:
     login_ms: 30000
     timeout_ms: 20000
