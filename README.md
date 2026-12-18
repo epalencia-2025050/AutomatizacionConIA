@@ -1,8 +1,94 @@
 # Automatización de Facturas DTE (SAT Guatemala → Odoo)
 
-**Servidor Linux con Docker.** Sigue [la guía de despliegue web](SERVIDOR.md) para usar el portal HTTPS, los usuarios por empresa y el procesador permanente. El servidor utiliza su propia base de datos. Las instrucciones de escritorio que siguen quedan para la instalación anterior.
+## Ejecutar el agente FEL en una PC con Windows
 
-Para el agente multiempresa con chat, calendario semanal y corte mensual, consulta el [manual FEL](MANUAL_FEL.md). Las instrucciones siguientes corresponden al flujo anterior de una empresa. No programes ambos para las mismas facturas.
+### Si la PC ya está configurada
+
+Abre la carpeta del proyecto en el Explorador de archivos. Escribe **powershell** en la barra de direcciones y pulsa Enter. Ejecuta el siguiente comando desde la carpeta donde está `main.py`.
+
+~~~powershell
+.\.venv\Scripts\python.exe main.py --gui
+~~~
+
+1. Abre [el panel FEL local](http://127.0.0.1:8765/agente). Si la consola indica otro puerto, usa la dirección que muestra y añade `/agente` al final.
+2. En **Empresa**, escribe el código de la empresa configurada en esta PC. Pulsa **Obtener mi clave** y escribe los ocho dígitos del panel en la ventana de Windows. Si está detrás del navegador, pulsa **Alt + Tab**.
+3. Mantén PowerShell abierto mientras usas el panel. Para detenerlo, vuelve a la consola y pulsa **Ctrl + C**.
+
+### Primera instalación en otra PC
+
+Instala Git y Python 3.11 o posterior para Windows con **pip**, **Tcl/Tk** y Python en el **PATH**. Usa la cuenta de Windows que operará el agente. En PowerShell, desde una carpeta privada fuera de OneDrive, descarga el proyecto. Si ya tienes el repositorio, abre su carpeta y omite la clonación.
+
+~~~powershell
+git clone --branch Brayan https://github.com/epalencia-2025050/AutomatizacionConIA.git
+cd AutomatizacionConIA
+python --version
+.\tools\instalar_agente.ps1
+~~~
+
+El instalador crea el entorno virtual, instala las dependencias y Chromium y ejecuta las pruebas. Si PowerShell bloquea el script, puedes ejecutar sus pasos directamente desde la carpeta del proyecto.
+
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m playwright install chromium
+.\.venv\Scripts\python.exe -m pytest -q
+~~~
+
+### Configurar la empresa y los accesos
+
+**1. Crea la configuración privada** sin sobrescribir una instalación existente.
+
+~~~powershell
+if (!(Test-Path .\config\empresas.yaml)) {
+    Copy-Item .\config\empresas.example.yaml .\config\empresas.yaml
+}
+notepad .\config\empresas.yaml
+~~~
+
+Conserva la sangría del ejemplo y sustituye los valores ficticios. Guarda y cierra el archivo.
+
+| Campo | Qué escribir |
+|---|---|
+| `code` | Código local único, por ejemplo EMPRESA. Empieza con una letra mayúscula y usa letras mayúsculas, números o guion bajo. |
+| `nit` | NIT sin guion, entre comillas. |
+| `url` | Dominio HTTPS de Odoo, por ejemplo https://empresa.odoo.com, sin barra final ni ruta de inicio de sesión. |
+| `database` | Nombre exacto de la base de Odoo. |
+| `company_id` | ID de la compañía en Odoo. Si lo desconoces, sustituye el 1 del ejemplo por `null` sin comillas para identificarla por NIT al verificar Odoo. |
+
+Deja la programación y el envío desactivados durante la configuración inicial. Las claves y los datos de otra PC o del servidor no se descargan al clonar el repositorio. No guardes contraseñas ni claves en el YAML, el README o Git.
+
+**2. Genera los accesos locales** con el siguiente comando. Sustituye EMPRESA por tu código en todos los comandos.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m src.agent.activate EMPRESA
+~~~
+
+La ventana crea los accesos de Consulta, Operación y Revisión en el Administrador de credenciales de Windows. Para entrar manualmente, pulsa **Operación**, pega la clave en **Acceso** y pulsa **Abrir bandeja**. También puedes cerrar la ventana y usar **Obtener mi clave** al iniciar el panel.
+
+**3. Configura Gemini** si vas a analizar las descripciones de las facturas.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m src.agent.setup_gemini
+~~~
+
+Introduce el código de empresa y la clave de Gemini en la ventana. Consulta los modelos, elige uno y guarda la clave. En `config/empresas.yaml`, actualiza únicamente el campo `model` con el nombre exacto que indique la ventana.
+
+**4. Inicia el panel** con el comando del primer apartado. En **Conexiones**, guarda el acceso de SAT y verifica Odoo con su clave de API. Para Odoo 19 también se requiere el correo de acceso. Comprueba que la empresa sea la correcta.
+
+**5. Haz una prueba** con un período corto y **Descargar y analizar** o **Solo vista previa**. Revisa la bandeja antes de habilitar los borradores. Confirma con Contabilidad los ID de unidades e IVA de compras incluido en el precio. Una vez habilitado, **Descargar, analizar y crear borradores en Odoo** escribe en la base seleccionada.
+
+La gestión automática de productos se activa por empresa con `manage_products: true` en el YAML local. Úsala solo si tienes autorización para crear productos y asignar categorías en Odoo. Los productos compartidos sin categoría quedan para revisión.
+
+### Programación y servidor
+
+- Para configurar la tarea de Windows consulta el [manual FEL](MANUAL_FEL.md). Evita programar la misma empresa y período en dos equipos o en el servidor.
+- Para el portal HTTPS, la carga manual de XML y ZIP y el procesador permanente, sigue la [guía de Linux con Docker](SERVIDOR.md). El servidor utiliza su propia base de datos y sus propios usuarios.
+
+---
+
+## Flujo anterior de una sola empresa
+
+Las instrucciones que siguen son para el modo anterior. Si ya configuraste el agente multiempresa con `config/empresas.yaml`, usa los pasos de arriba.
 
 Herramienta local para **descargar facturas electrónicas (DTE) desde la Agencia Virtual del SAT Guatemala**, validar sus archivos XML en una base de datos local y **subirlas automáticamente a Odoo** en borrador (evitando duplicados).
 
