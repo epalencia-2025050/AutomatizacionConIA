@@ -1,7 +1,10 @@
 """Local web dashboard for the SAT invoice automation."""
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
 import threading
 import webbrowser
 from collections import deque
@@ -22,6 +25,64 @@ STATIC_ASSETS = {
     "/app.js": (Path(__file__).with_name("app.js"), "application/javascript; charset=utf-8"),
 }
 LOG = logging.getLogger(__name__)
+ACCESS_PROMPT = threading.Lock()
+
+
+class AccessPromptError(PermissionError):
+    pass
+
+
+def local_access(code, challenge):
+    from src.agent.company import companies
+    if (os.name != "nt" or os.getenv("FEL_SERVER") == "1" or
+            not re.fullmatch(r"[0-9]{8}", challenge)):
+        raise PermissionError
+    company = companies().get(code)
+    if not company:
+        raise AccessPromptError("Empresa local desconocida. Usa el código configurado en este equipo.")
+    if not ACCESS_PROMPT.acquire(blocking=False):
+        raise AccessPromptError("Ya hay una confirmación abierta. Búscala con Alt + Tab.")
+    try:
+        dialog = """
+import tkinter as tk
+from tkinter import simpledialog
+import sys
+root = tk.Tk()
+root.title('FEL · Confirmación local')
+root.geometry('1x1+60+60')
+root.attributes('-topmost', True)
+root.update()
+def foreground():
+    for child in root.winfo_children():
+        child.attributes('-topmost', True)
+        child.lift()
+        child.focus_force()
+        if hasattr(child, 'entry'):
+            child.entry.focus_force()
+root.after(250,foreground)
+answer = simpledialog.askstring('FEL · Autorizar acceso de Operación',
+    'Empresa: ' + sys.argv[1] + '\\nSolo si tú solicitaste la clave en este equipo,'
+    '\\nescribe el código de 8 dígitos del panel local.\\nLa página recibirá tu clave de Operación.',
+    parent=root)
+print(answer or '')
+"""
+        result = subprocess.run([sys.executable, "-I", "-c", dialog, company.code],
+                                timeout=90, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode:
+            raise AccessPromptError("Windows no pudo abrir la confirmación. Usa la clave de Operación en Acceso.")
+        if not result.stdout.strip():
+            raise AccessPromptError("Confirmación cancelada. Pulsa Obtener mi clave para volver a intentarlo.")
+        if result.stdout.strip() != challenge.encode():
+            raise AccessPromptError("El código no coincide. Vuelve a intentarlo con los ocho dígitos nuevos del panel.")
+        token = company.secret("OPERATOR")
+        if company.role(token) != "OPERATOR":
+            raise PermissionError
+        from src.agent.store import database, audit
+        with database(company) as db:
+            audit(db, "LOCAL", "acceso autorizado", "OPERATOR")
+        return token
+    finally:
+        ACCESS_PROMPT.release()
 COMPANY_FILE = Path(__file__).resolve().parents[2] / "config/empresas.yaml"
 VALID_ACTIONS = {"download", "process", "upload", "retry", "report"}
 VALID_STATES = {"DESCARGADA", "VALIDADA", "PENDIENTE_SUBIDA",
@@ -264,7 +325,7 @@ def make_handler(dashboard: Dashboard):
                 self._json(403, {"error": "Host no permitido."})
                 return
             route = urlsplit(self.path).path
-            if route not in ("/api/tasks", "/api/agent", "/api/fel"):
+            if route not in ("/api/tasks", "/api/agent", "/api/fel", "/api/local-access"):
                 self._json(404, {"error": "Recurso no encontrado."})
                 return
             origin = self.headers.get("Origin")
@@ -281,6 +342,21 @@ def make_handler(dashboard: Dashboard):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("El cuerpo de la solicitud debe ser un objeto.")
+                if route == "/api/local-access":
+                    try:
+                        if (not origin or not self._host_is_local() or self.client_address[0] != "127.0.0.1"
+                                or self.headers.get("Sec-Fetch-Site") != "same-origin"):
+                            raise AccessPromptError("Abre http://127.0.0.1:8765/agente directamente en Edge o Chrome.")
+                        token = local_access(payload["code"], payload["challenge"])
+                    except AccessPromptError as exc:
+                        self._json(403, {"error":str(exc)})
+                    except subprocess.TimeoutExpired:
+                        self._json(403, {"error":"Pasaron 90 segundos. Pulsa Obtener mi clave para recibir otro código."})
+                    except Exception:
+                        self._json(403, {"error":"Acceso no autorizado. Revisa la empresa y confirma el código en Windows."})
+                    else:
+                        self._json(200, {"token":token})
+                    return
                 if route in ("/api/agent","/api/fel"):
                     from src.agent.chat import chat
                     try:

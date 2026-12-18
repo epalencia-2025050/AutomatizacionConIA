@@ -7,6 +7,7 @@ Flujo real (verificado en el HTML del portal):
  3. La sesión se guarda en storage/sat_av_state.json para reusarla.
 """
 import logging
+import re
 import os
 import time
 from datetime import datetime
@@ -19,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 URL_LOGIN = "https://farm3.sat.gob.gt/menu/login.jsf"
 URL_PORTADA = "https://farm3.sat.gob.gt/menu/portada.jsf"
+
+
+class SatAccessBlocked(PermissionError):
+    """La SAT rechazó la navegación antes de mostrar el formulario."""
 
 
 class SatAuthentication:
@@ -56,12 +61,17 @@ class SatAuthentication:
         self.page = self.browser.new_page() if (self.page is None) else self.page
         logger.info("Validando sesión contra la portada: %s", url_portada)
         try:
-            self.page.goto(url_portada, timeout=timeout,
+            response = self.page.goto(url_portada, timeout=timeout,
                            wait_until="domcontentloaded")
         except Exception as exc:
             logger.debug("Portada no cargó (%s); se abre el login directo", exc)
-            self.page.goto(url_login, timeout=timeout,
+            response = self.page.goto(url_login, timeout=timeout,
                            wait_until="domcontentloaded")
+
+        if getattr(response, "status", None) == 403:
+            if self.page.get_by_text(re.compile(r"IP.{0,120}ha sido bloqueada", re.I)).count():
+                raise SatAccessBlocked("La SAT bloqueó la IP del servidor (HTTP 403). Solicita a la SAT la autorización de esa IP antes de reintentar.")
+            raise SatAccessBlocked("La SAT denegó el acceso (HTTP 403) antes de iniciar sesión. Consulta con la SAT antes de reintentar.")
 
         if self._acceso_denegado() and "login.jsf" in self.page.url:
             # Cookie declarada viva además NO autentica la vista de login
