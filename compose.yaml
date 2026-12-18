@@ -1,6 +1,5 @@
 name: fel
 x-common: &common
-  build: .
   image: fel-agent:local
   restart: unless-stopped
   init: true
@@ -28,6 +27,7 @@ x-common: &common
 services:
   web:
     <<: *common
+    build: .
     secrets: [master, bootstrap]
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4)"]
@@ -37,6 +37,7 @@ services:
       start_period: 10s
   worker:
     <<: *common
+    pull_policy: never
     secrets: [master]
     shm_size: 1gb
     stop_grace_period: 60s
