@@ -42,7 +42,12 @@ class Json2:
         elif method == "check_access_rights":
             method = "has_access"
             payload.update(operation=args[0], ids=[])
-        elif method == "create" and model in ("account.move","ir.attachment","product.category"):
+        elif method == "write" and ((model == "product.template" and set(args[1]) == {"categ_id"})
+                                    or (model == "account.move.line" and set(args[1]) ==
+                                        {"product_id","name","price_unit","quantity","discount",
+                                         "product_uom_id","account_id","tax_ids"})):
+            payload.update(ids=args[0], vals=args[1])
+        elif method == "create" and model in ("account.move","ir.attachment","product.category","product.product"):
             if model == "account.move" and (args[0].get("state") != "draft" or
                                              args[0].get("move_type") != "in_invoice"):
                 raise PermissionError
@@ -95,6 +100,24 @@ class Odoo:
             self.cid = records[0]["id"]
         row = self.one("res.company", [["id", "=", self.cid]], ["vat"])
         require(nit(row["vat"] or "") == company.nit, "empresa")
+
+    def product_change(self, values, template=None):
+        import os
+        if (os.getenv("FEL_SERVER") == "1" or not self.company.manage_products or
+                not self.company.upload or self.version != 20 or not self.cid):
+            raise PermissionError
+        self.one("product.category", [["id","=",values["categ_id"]],
+                 ["company_id","in",[False,self.cid]]], ["id"])
+        options = {"context":{"allowed_company_ids":[self.cid],"tracking_disable":True}}
+        if template:
+            require(set(values)=={"categ_id"}, "categoría")
+            self.one("product.template", [["id","=",template],["company_id","=",self.cid],
+                     ["categ_id","=",False],["purchase_ok","=",True]], ["id"])
+            return self.api.request("product.template","write",[[template],values],options)
+        require(set(values)=={"name","company_id","purchase_ok","sale_ok","type","uom_id","categ_id","is_storable"}
+                and values["company_id"]==self.cid and values["purchase_ok"] and not values["sale_ok"]
+                and not values["is_storable"] and values["type"] in ("consu","service"), "producto")
+        return self.api.request("product.product","create",[values],options)
 
     def call(self, model, method, args, **kwargs):
         if method not in ("search_read", "search_count", "fields_get", "check_access_rights") and not (
@@ -218,6 +241,12 @@ class Odoo:
             mid = existing[0]["id"]
         else:
             require(not previous, "creación incierta")
+            if self.company.manage_products:
+                from .products import complete
+                complete(self,doc,selected)
+                for product, command in zip(selected,vals["invoice_line_ids"],strict=True):
+                    if product:
+                        command[2]["product_id"]=product["id"]
             reserve()
             mid = self.call("account.move", "create", [vals])
         move = self.one("account.move", [["id", "=", mid], ["company_id", "=", self.cid]],

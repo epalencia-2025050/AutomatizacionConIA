@@ -39,6 +39,7 @@ class Company(BaseModel):
     enabled: bool = False
     upload: bool = False
     review_category: bool = False
+    manage_products: bool = False
     sat_authorized: bool = False
     empty_selector: str = ""
     next_selector: str = ""
