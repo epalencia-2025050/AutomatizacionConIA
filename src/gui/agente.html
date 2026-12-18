@@ -29,15 +29,24 @@ summary{cursor:pointer;font-weight:650}details p,#setup{margin:12px 0;color:#486
 html[data-server] #legacyAccess,html[data-server] #codeLabel{display:none}
 #admin details{padding:14px 0;border-bottom:1px solid #dae3ea}
 #admin input[type=checkbox]{width:auto;align-self:flex-start}
+#manualBox{border-top:3px solid #08695e}
+#manualFiles{width:100%;border:1px dashed #71a69f;background:#f4faf9}
+#manualStatus{white-space:pre-line;overflow-wrap:anywhere;margin:12px 0 0}
 </style>
 <header><div><h1>Documentos FEL</h1><small>Guatemala · Facturas recibidas de la SAT</small></div><span class="tag">Odoo · Solo borradores</span></header>
 <section><div class="row"><strong id="account"></strong><label id="codeLabel">Empresa <input id="code" autocomplete="off" size="12" value="EMPRESA"></label>
 <label id="legacyAccess">Acceso <input type="password" id="token" autocomplete="off"></label>
+<button type="button" hidden id="getAccess">Obtener mi clave</button>
+<button type="button" hidden id="showAccess">Mostrar clave</button>
 <button type="button" class="primary" id="login">Abrir bandeja</button><button type="button" id="leave">Salir</button></div>
 <p id="setup">Usa tu clave de rol. Para descargar y crear borradores selecciona el acceso de Operación.</p>
-<details id="passwordSettings" hidden><summary>Cambiar contraseña de mi cuenta</summary>
+<details id="passwordSettings" hidden><summary>Contraseña y recuperación de mi cuenta</summary>
 <div class="row"><label>Contraseña actual<input id="currentPass" type="password" autocomplete="current-password"></label><label>Nueva contraseña<input id="nextPass" type="password" autocomplete="new-password" placeholder="Mínimo 12 caracteres"></label>
-<button type="button" id="savePass">Guardar y cerrar sesiones</button></div></details>
+<button type="button" id="savePass">Guardar y cerrar sesiones</button></div>
+<p>Para recuperar tu cuenta, escribe tu contraseña actual y genera una clave de un solo uso. Vence en 90 días y sustituye a la anterior. Guárdala en tu gestor de contraseñas.</p>
+<button type="button" id="issueRecovery">Generar clave de recuperación</button>
+<div id="keyBox" hidden><label>Clave visible durante 60 segundos<input id="recoveryKey" readonly autocomplete="off" size="44"></label>
+<button type="button" id="hideKey">Ocultar ahora</button></div></details>
 <details id="connections"><summary>Conexiones de SAT, Gemini y Odoo</summary>
 <p id="connectionHelp">Las credenciales se guardan en Windows. Completa el segundo factor en la ventana de la SAT cuando aparezca.</p>
 <div class="row" id="ai" hidden><label>Modelo Gemini<input id="model" placeholder="gemini-3.1-flash-lite"></label><label>Clave de Gemini<input type="password" autocomplete="off" id="gemini" placeholder="Deja vacío para conservar"></label><button type="button" id="saveGemini">Guardar Gemini</button></div>
@@ -67,10 +76,19 @@ html[data-server] #legacyAccess,html[data-server] #codeLabel{display:none}
 <div class="row"><label>Usuario<input id="loginName" autocomplete="off"></label><label>Contraseña nueva<input id="newPassword" type="password" autocomplete="new-password" placeholder="Mínimo 12 caracteres"></label>
 <label>Rol<select id="role"><option value="READER">Consulta</option><option value="OPERATOR">Operación</option><option value="REVIEWER">Revisión</option></select></label>
 <button id="saveUser" type="button">Crear o actualizar</button><button id="disableUser" type="button">Retirar acceso</button></div></details></section>
-<section id="downloadBox"><h2>Descarga y análisis</h2>
+<section id="manualBox" hidden>
+<h2>Importar facturas XML o ZIP</h2>
+<p>Sube facturas recibidas sin entrar a la SAT. Gemini analizará las descripciones y el agente creará solo borradores de proveedor en Odoo con el XML original.</p>
+<div class="row"><label>Archivos FEL<input type="file" id="manualFiles" accept=".xml,.zip" multiple></label>
+<button id="manualSend" class="primary" type="button" disabled>Analizar y crear borradores</button></div>
+<small>Hasta 100 XML de tipo FACT. Máximo 20 MB por envío y 50 MB descomprimidos. Los ZIP deben contener solo XML. Si un archivo no es válido se rechaza el lote completo.</small>
+<p id="manualStatus" role="status"></p>
+</section>
+<section id="downloadBox"><h2>Descarga y análisis desde SAT</h2>
 <div class="row"><label>Desde<input type="date" id="start"></label><label>Hasta<input type="date" id="end"></label><button type="button" id="auto" class="primary" hidden>Descargar, analizar y crear borradores en Odoo</button></div>
 <small>Gemini recibe descripciones y posibles coincidencias del catálogo. Las facturas con diferencias quedan en revisión. La vista previa no crea borradores.</small>
 <button id="preview" type="button">Descargar y analizar</button>
+<p id="downloadStatus" role="status" style="white-space:pre-line" hidden></p>
 </section>
 <div id="notice" role="status"></div>
 <section><div class="row"><h2 id="heading">Bandeja de documentos</h2><button type="button" id="refresh">Actualizar</button></div>
@@ -118,9 +136,9 @@ form.onsubmit=async e=>{
  }
  const buttons=form.querySelectorAll('button')
  buttons.forEach(b=>b.disabled=true)
- el('output').textContent='Consultando el servicio local…'
+ el('output').textContent='Consultando…'
  try{
- const response=await fetch('/api/agent',{method:'POST',headers:headers(),
+ const response=await fetch('/api/agent',{method:'POST',headers:headers(),signal:server?AbortSignal.timeout(30000):undefined,
  body:JSON.stringify({code:el('code').value.trim().toUpperCase(),message:el('message').value})})
  const result=await response.json()
  if(current!==session)return
@@ -139,6 +157,7 @@ let session=0,page=0,info=null,busy=false
 const notice=t=>el('notice').textContent=t
 function clearView(keepOdoo=false){
  session++;page=0;info=null;el('auto').hidden=true
+ hideAccess()
  el('rows').replaceChildren();el('detail').replaceChildren();el('detail').hidden=true
  el('empty').hidden=false;el('empty').textContent='Abre la bandeja para consultar tus documentos.'
  el('setup').textContent='Ingresa el acceso de tu rol.';el('heading').textContent='Bandeja de documentos'
@@ -147,6 +166,41 @@ function clearView(keepOdoo=false){
  for(const id of ['satkey','units','tax','message'])el(id).value=''
  if(!keepOdoo)el('user').value=el('key').value=''
 }
+let accessTimer
+function hideAccess(){
+ clearTimeout(accessTimer)
+ el('token').type='password'
+ el('showAccess').textContent='Mostrar clave'
+ el('showAccess').hidden=server||!el('token').value
+}
+if(!server){
+ el('getAccess').hidden=false
+ el('getAccess').onclick=()=>perform(async()=>{
+  const code=el('code').value.trim().toUpperCase()
+  if(!code)throw Error('Escribe el código de empresa.')
+  const current=session
+  const challenge=String(10000000+crypto.getRandomValues(new Uint32Array(1))[0]%90000000)
+  el('setup').textContent='Código de confirmación para Windows · '+challenge
+  notice('Escribe los 8 dígitos en la ventana FEL de Windows. Si no la ves, usa Alt + Tab. Tienes 90 segundos.')
+  const response=await fetch('/api/local-access',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({code,challenge})})
+  const data=await response.json()
+  if(current!==session)return
+  el('setup').textContent='Acceso de Operación'
+  if(!response.ok||!data.token)throw Error(data.error||'No se pudo obtener la clave.')
+  el('token').value=data.token
+  hideAccess()
+  await list()
+  notice('Bandeja abierta. Puedes ver tu clave durante 15 segundos con «Mostrar clave».')
+ })
+ el('showAccess').onclick=()=>{
+  if(el('token').type==='text')return hideAccess()
+  el('token').type='text'
+  el('showAccess').textContent='Ocultar clave'
+  accessTimer=setTimeout(hideAccess,15000)
+ }
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)hideAccess()})
+}
 el('token').oninput=()=>clearView(!info&&!!el('token').value)
 el('code').oninput=()=>{el('token').value='';clearView()}
 el('leave').onclick=()=>{el('token').value='';clearView()}
@@ -154,6 +208,7 @@ async function api(action,params={}){
  const current=session
  if(!server&&!el('token').value)throw Error('Ingresa tu clave de acceso.')
  const response=await fetch('/api/fel',{method:'POST',headers:headers(),
+ signal:server&&['auto','preview','list'].includes(action)?AbortSignal.timeout(20000):undefined,
  body:JSON.stringify({code:el('code').value.trim().toUpperCase(),action,...params})})
  const data=await response.json()
  if(current!==session)throw Error('Sesión cambiada')
@@ -164,8 +219,8 @@ async function perform(fn){
  if(busy)return
  busy=true
  const current=session
- notice('Consultando el servicio local…')
- try{await fn()}catch(e){if(session===current)notice(e.message)}finally{busy=false}
+ notice('Consultando…')
+ try{await fn()}catch(e){if(session===current)notice(e.name==='TimeoutError'?'Sin respuesta. Revisa el estado del trabajo antes de repetir.':e.message)}finally{busy=false}
 }
 function node(parent,tag,text){
  const n=document.createElement(tag);n.textContent=text??'';parent.append(n);return n
@@ -207,10 +262,10 @@ async function detail(uuid){
  node(box,'small',d.uuid)
  const table=node(node(box,'div'),'table');table.parentNode.className='scroll'
  const head=node(table,'tr')
- for(const t of ['Descripción original en Odoo','Análisis Gemini','Producto vinculado','Cantidad','Precio','Descuento','Impuestos','Total'])node(head,'th',t)
+ for(const t of ['Descripción original en Odoo','Análisis Gemini','Producto vinculado','Categoría Odoo','Cantidad','Precio','Descuento','Impuestos','Total'])node(head,'th',t)
  for(const l of d.lines){
   const tr=node(table,'tr')
-  for(const v of [l.description,l.analysis||'Sin análisis',l.product||l.method||'Revisar',l.quantity+' '+l.unit,l.price,l.discount,Object.entries(l.taxes).map(x=>x.join(' ')).join(', ')||'—',l.total])node(tr,'td',v)
+  for(const v of [l.description,l.analysis||'Sin análisis',l.product||l.method||'Revisar',l.category||l.category_review||'En revisión',l.quantity+' '+l.unit,l.price,l.discount,Object.entries(l.taxes).map(x=>x.join(' ')).join(', ')||'—',l.total])node(tr,'td',v)
  }
  const bar=node(box,'div');bar.className='row'
  if(d.available)for(const [ext,name] of Object.entries(d.files||{xml:d.uuid+'.xml'})){
@@ -240,7 +295,15 @@ function downloadRange(action){return perform(async()=>{
  const start=el('start').value,end=el('end').value
  if(!start||!end||start>end||end>el('end').max)throw Error('Revisa las fechas de consulta.')
  notice('Consultando SAT. Completa la autenticación si se solicita.')
- const result=await api(action,{start,end});page=0;el('detail').hidden=true;await list();notice(report(result))
+ const result=await api(action,{start,end});page=0;el('detail').hidden=true
+ if(result.queued){
+  el('auto').disabled=el('preview').disabled=true
+  el('downloadStatus').hidden=false
+  el('downloadStatus').textContent='Descarga en cola. El estado se actualizará automáticamente.'
+  notice('')
+  return
+ }
+ await list();notice(report(result))
 })}
 function setup(action,params){
  perform(async()=>{const result=await api(action,params);await list();notice(result)})
@@ -282,8 +345,66 @@ el('key').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el('saveOdoo').cl
 el('mapping').onclick=()=>setup('mapping',{units:el('units').value,tax:el('tax').value})
 if(server){
  let challenge=null,completed=null,initial=true,checking=false,activeUuid=null
+ let working=false,sending=false,manualReady=false,lastManual=null
+ const files=el('manualFiles'), send=el('manualSend'), feedback=el('manualStatus')
+ function enableImport(){
+  send.disabled=!manualReady||working||sending||!files.files.length
+  files.disabled=sending||!manualReady
+ }
+ files.onchange=()=>{
+  enableImport()
+  feedback.textContent=files.files.length?files.files.length+' archivo(s) seleccionado(s).':''
+ }
+ send.onclick=async()=>{
+  if(send.disabled)return
+  const items=Array.from(files.files)
+  if(items.some(f=>!/[.](xml|zip)$/i.test(f.name))||items.length>100||items.reduce((n,f)=>n+f.size,0)>20*1024*1024){
+   feedback.textContent='Selecciona hasta 100 archivos XML o ZIP con un total de hasta 20 MB.'
+   return
+  }
+  sending=true
+  enableImport()
+  feedback.textContent='Subiendo y validando los archivos FEL…'
+  try{
+   const body=new FormData()
+   items.forEach(f=>body.append('files',f))
+   const r=await fetch('/api/upload',{method:'POST',body,signal:AbortSignal.timeout(120000)})
+   if(r.status===413){feedback.textContent='El envío supera el límite permitido.';return}
+   const result=await r.json()
+   if(!r.ok){feedback.textContent=result.error;return}
+   working=true
+   files.value=''
+   lastManual=result.queued
+   feedback.textContent='Archivos validados. Trabajo en cola.'
+   await checkStatus()
+  }catch{feedback.textContent='No se confirmó la carga. Revisa el estado del servicio antes de repetir.'}
+  finally{sending=false;enableImport()}
+ }
  el('service').hidden=false
  el('passwordSettings').hidden=false
+ let keyTimer
+ function clearKey(){
+  clearTimeout(keyTimer)
+  el('recoveryKey').value=''
+  el('keyBox').hidden=true
+ }
+ el('hideKey').onclick=clearKey
+ window.addEventListener('pagehide',clearKey)
+ el('passwordSettings').ontoggle=()=>{if(!el('passwordSettings').open)clearKey()}
+ el('issueRecovery').onclick=()=>perform(async()=>{
+  const current=el('currentPass').value
+  if(!current)throw Error('Ingresa tu contraseña actual.')
+  clearKey()
+  el('currentPass').value=''
+  const r=await fetch('/api/recovery',{method:'POST',headers:headers(),body:JSON.stringify({current})})
+  const data=await r.json()
+  if(!r.ok)throw Error(data.error)
+  el('recoveryKey').value=data.key
+  el('keyBox').hidden=false
+  el('recoveryKey').select()
+  keyTimer=setTimeout(clearKey,60000)
+  notice('Guarda tu clave de recuperación antes de cerrar la sección.')
+ })
  el('savePass').onclick=()=>perform(async()=>{
   const current=el('currentPass').value,password=el('nextPass').value
   el('currentPass').value=el('nextPass').value=''
@@ -302,7 +423,7 @@ if(server){
   if(checking)return
   checking=true
   try{
-   const r=await fetch('/api/status',{cache:'no-store'})
+   const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(12000)})
    if(r.status===403){location.replace('/login');return}
    if(!r.ok)throw Error()
    const data=await r.json(),job=data.job,cal=data.calendar,admin=data.role==='ADMIN'
@@ -312,6 +433,15 @@ if(server){
    el('upcoming').textContent=(cal.enabled?'Próxima ejecución programada · ':'Calendario en pausa · Próxima fecha prevista · ')+cal.next.slice(0,16).replace('T',' ')+' Guatemala'
    el('connections').hidden=el('ai').hidden=el('admin').hidden=!admin
    el('downloadBox').hidden=!admin&&data.role!=='OPERATOR'
+   el('manualBox').hidden=el('downloadBox').hidden
+   working=!!job&&['queued','running','mfa'].includes(job.state)
+   manualReady=!!data.upload&&data.model.startsWith('gemini-')
+   enableImport()
+   if(!manualReady)feedback.textContent='Configura Gemini, Odoo, unidades e IVA en Conexiones.'
+   else if(job?.kind==='manual'&&!sending&&(initial||working||lastManual===job.id)&&!files.files.length){
+    lastManual=job.finished?null:job.id
+    feedback.textContent=job.result?report(job.result):job.state==='queued'?'Importación en cola.':'Procesando el lote con Gemini y Odoo…'
+   }else if(force&&manualReady&&!working)feedback.textContent=''
    if(initial||force){
     el('model').value=data.model
     el('units').value=Object.entries(data.units).map(([k,v])=>k+'='+v).join(', ')
@@ -325,18 +455,32 @@ if(server){
    }
    challenge=job?.challenge
    el('challenge').hidden=!challenge||job.state!=='mfa'
-   el('retryAuth').hidden=job?.state!=='authorization'||el('downloadBox').hidden
+   el('retryAuth').hidden=job?.state!=='authorization'||job?.result?.blocked||el('downloadBox').hidden
    el('retryAuth').onclick=()=>perform(async()=>{
     const result=await api('retryAuth',{id:job.id});notice(report(result))
    })
    const title={queued:'En cola',running:'Procesando',mfa:'SAT requiere autorización',authorization:'Autorización pendiente. Verifica tu acceso a SAT antes de reintentar.',done:'Trabajo finalizado',error:'Revisar ejecución'}
    el('jobState').textContent=job?title[job.state]+' · '+new Date(job.created*1000).toLocaleString('es-GT',{timeZone:'America/Guatemala'})+(job.result?'\n'+report(job.result):''):'Sin trabajos registrados.'
+   const active=job&&['queued','running','mfa'].includes(job.state)
+   el('auto').disabled=el('preview').disabled=!!active
+   const status=el('downloadStatus')
+   status.hidden=!job||job.kind==='manual'
+   if(job){
+    const seconds=Math.max(0,Math.floor((job.finished||Date.now()/1000)-job.created))
+    status.textContent=(job.result?.blocked?'Acceso bloqueado por SAT':title[job.state])+' · '+seconds+' s'+
+     (job.state==='mfa'?' · Introduce el código en Estado del servicio.':'')+
+     (job.result?'\n'+report(job.result):'')
+   }
    if(job?.finished&&job.id!==completed){
     completed=job.id
     if(!initial){await list();if(activeUuid&&!el('detail').hidden)await detail(activeUuid)}
    }
    initial=false
-  }catch{el('health').textContent='Sin respuesta del servidor. Reconectando…'}
+  }catch{
+   el('health').textContent='Sin respuesta del servidor. Reconectando…'
+   el('downloadStatus').hidden=false
+   el('downloadStatus').textContent='No se pudo actualizar el estado. Reintentando en unos segundos…'
+  }
   finally{checking=false}
  }
  const showDetail=detail

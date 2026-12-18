@@ -2,6 +2,7 @@
 <html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Acceso · Agente FEL</title>
 <style>
+[hidden]{display:none!important}
 *{box-sizing:border-box}body{font:15px/1.5 system-ui;color:#193449;background:#eef4f7;margin:0}
 main{max-width:480px;margin:6vh auto;padding:30px;background:white;border:1px solid #d7e1e8;border-radius:18px}
 b{color:#08695e}h1{margin:8px 0}label,input,button{display:block;width:100%;font:inherit}
@@ -12,7 +13,9 @@ button{cursor:pointer;background:#08695e;color:white;margin-top:18px}#toggle{col
 <p>Consulta y administra los documentos de tu empresa.</p>
 <form><label>Empresa<input name="code" value="EMPRESA" required pattern="[A-Za-z][A-Za-z0-9_]{0,30}"></label>
 <label>Usuario<input name="login" autocomplete="username" required minlength="3"></label>
-<label>Contraseña<input name="password" type="password" autocomplete="current-password" required minlength="12"></label>
+<div id="resetBox" hidden><label>Clave de recuperación<input name="recovery" type="password" autocomplete="off"></label>
+<p>Usa la clave que guardaste en tu cuenta. Si no la tienes, contacta al administrador de tu empresa.</p></div>
+<label><span id="passLabel">Contraseña</span><input name="password" type="password" autocomplete="current-password" required minlength="12"></label>
 <div hidden id="new">
 <label>Código de instalación del servidor<input type="password" name="bootstrap" autocomplete="off"></label>
 <label>Razón social<input name="name"></label><label>NIT sin guion<input name="nit"></label>
@@ -20,11 +23,28 @@ button{cursor:pointer;background:#08695e;color:white;margin-top:18px}#toggle{col
 <label>Base de datos de Odoo<input name="database"></label>
 <p>Usa una contraseña de al menos 12 caracteres para el administrador de esta empresa.</p></div>
 <button id="submit">Entrar</button><p id="error" role="alert"></p></form>
+<button id="recover">Olvidé mi contraseña</button>
 <button id="toggle">Registrar empresa</button></main>
 <script>
 const el=id=>document.getElementById(id)
+const fields=document.querySelector('form').elements
+el('recover').onclick=()=>{
+ const reset=el('resetBox').hidden
+ el('resetBox').hidden=!reset
+ el('toggle').hidden=reset
+ fields.recovery.required=reset
+ fields.recovery.value=fields.password.value=''
+ fields.password.autocomplete=reset?'new-password':'current-password'
+ el('passLabel').textContent=reset?'Nueva contraseña (mínimo 12 caracteres)':'Contraseña'
+ el('title').textContent=reset?'Recuperar acceso':'Iniciar sesión'
+ el('recover').textContent=reset?'Volver al acceso':'Olvidé mi contraseña'
+ el('submit').textContent=reset?'Guardar nueva contraseña':'Entrar'
+ el('error').textContent=''
+}
 el('toggle').onclick=()=>{
  const create=el('new').hidden
+ el('recover').hidden=create
+ fields.bootstrap.value=''
  el('new').hidden=!create
  el('title').textContent=create?'Registrar empresa':'Iniciar sesión'
  el('toggle').textContent=create?'Volver al acceso':'Registrar empresa'
@@ -37,8 +57,12 @@ document.querySelector('form').onsubmit=async e=>{
  try{
  const body=Object.fromEntries(new FormData(e.target))
  body.create=!el('new').hidden
+ body.recover=!el('resetBox').hidden
  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
- if(r.ok)location.replace('/agente')
+ if(r.ok&&body.recover){
+  el('recover').click()
+  el('error').textContent='Contraseña actualizada. Inicia sesión y genera otra clave de recuperación.'
+ }else if(r.ok)location.replace('/agente')
  else el('error').textContent=(await r.json()).error
  }catch{el('error').textContent='No se puede conectar al servidor.'}
  finally{el('submit').disabled=false}

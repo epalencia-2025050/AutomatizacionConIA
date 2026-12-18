@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS secrets(code TEXT, name TEXT, blob BLOB, PRIMARY KEY(
 CREATE TABLE IF NOT EXISTS accounts(code TEXT, login TEXT, password TEXT, role TEXT,
     PRIMARY KEY(code,login));
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, code TEXT, login TEXT, expires REAL);
+CREATE TABLE IF NOT EXISTS recovery(code TEXT, login TEXT, digest TEXT, expires REAL,
+    PRIMARY KEY(code,login));
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT, stamp REAL);
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, code TEXT, actor TEXT, kind TEXT,
     payload TEXT, state TEXT, created REAL, finished REAL, result TEXT, challenge TEXT,

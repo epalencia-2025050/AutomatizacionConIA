@@ -326,6 +326,27 @@ def test_pdf_match_by_uuid(tmp_path):
     assert (tmp_path/(UID+".pdf")).read_bytes()==content
 
 
+def test_local_access_requires_confirmation(c,monkeypatch):
+    from src.gui import app
+    from src.agent import company
+    from secrets import token_urlsafe
+    token = token_urlsafe()
+    monkeypatch.setattr(company, "companies", lambda: {"A":c})
+    monkeypatch.setenv("FEL_A_OPERATOR", token)
+    monkeypatch.setenv("FEL_A_READER", token_urlsafe())
+    monkeypatch.setenv("FEL_SERVER", "1")
+    with pytest.raises(PermissionError):
+        app.local_access("A","12345678")
+    if app.os.name == "nt":
+        monkeypatch.delenv("FEL_SERVER")
+        response = SimpleNamespace(returncode=0,stdout=b"")
+        monkeypatch.setattr(app.subprocess,"run",lambda *a,**k:response)
+        with pytest.raises(PermissionError):
+            app.local_access("A","12345678")
+        response.stdout=b"12345678\r\n"
+        assert app.local_access("A","12345678")==token
+
+
 def test_web_document_workflow(c,tmp_path,monkeypatch):
     from http.server import ThreadingHTTPServer
     from pathlib import Path
@@ -357,7 +378,13 @@ def test_web_document_workflow(c,tmp_path,monkeypatch):
             page.set_default_timeout(4000)
             page.goto(f"http://127.0.0.1:{server.server_port}/agente")
             page.fill("#code","A")
-            page.fill("#token",token)
+            monkeypatch.setattr(app,"local_access",lambda code,challenge:token)
+            page.click("#getAccess")
+            page.click("#showAccess")
+            assert page.input_value("#token")==token
+            assert page.get_attribute("#token","type")=="text"
+            page.click("#showAccess")
+            assert page.get_attribute("#token","type")=="password"
             page.click("#preview")
             page.locator("#rows button").click()
             page.locator("#detail").filter(has_text="Cable interno").wait_for()
@@ -388,6 +415,58 @@ def test_company_discovery(c,monkeypatch):
     api.execute_kw.return_value *= 2
     with pytest.raises(ValueError):
         Odoo(active, discover=True)
+
+
+def test_sat_blocked_before_login(c):
+    from src.sat.authentication import SatAccessBlocked
+    auth = sat.SatAuthentication.__new__(sat.SatAuthentication)
+    auth.credentials = lambda: ("test", "synthetic")
+    auth.sat = {"timeouts":{"login_ms":500}}
+    auth.page = Mock()
+    auth.page.goto.return_value.status = 403
+    auth.page.get_by_text.return_value.count.return_value = 1
+    def blocked(*args):
+        auth.login()
+    report = execute(c, "tick", clock=MON, fetch=blocked, connect=Fake)
+    assert report["blocked"] and report["state"]=="authorization"
+    assert "403" in report["errors"][0][1]
+    auth.page.fill.assert_not_called()
+    assert execute(c,"tick",clock=MON+timedelta(minutes=30),fetch=blocked,connect=Fake) is None
+
+
+def test_company_products(c,monkeypatch):
+    from src.agent import products
+    monkeypatch.setenv("FEL_A_GEMINI","synthetic")
+    monkeypatch.delenv("FEL_SERVER",raising=False)
+    c=c.model_copy(update={"manage_products":True,"model":"gemini-test"})
+    g=Mock(company=c,cid=1,version=20)
+    doc=parse(RAW,c.nit)
+    line=doc["lines"][0]
+    line.update(analysis="Bien",method="pendiente")
+    options=[dict(id=4,complete_name="Goods")]
+    record=dict(id=111,name="Cable",company_id=[1],categ_id=[4,"Goods"],active=True,
+                purchase_ok=True,uom_id=[2],type="consu",product_tmpl_id=[21])
+    g.rows.return_value=options
+    g.one.return_value=dict(record,company_id=False,categ_id=False)
+    products.complete(g,doc,[dict(id=111)])
+    assert line["category_review"]=="Producto compartido"
+    g.product_change.assert_not_called()
+    monkeypatch.setattr(products,"classify",lambda *a,**k:dict(index=0,confidence=.99))
+    g.call.return_value=1
+    g.one.side_effect=[dict(record,categ_id=False),record]
+    products.complete(g,doc,[dict(id=111)])
+    g.product_change.assert_called_once_with(dict(categ_id=4),21)
+    g.one.side_effect=None
+    g.one.return_value=record
+    g.rows.side_effect=[options,[],[]]
+    g.product_change.return_value=111
+    selected=[None]
+    products.complete(g,doc,selected)
+    assert selected[0]["id"]==111 and line["category"]=="Goods"
+    assert g.product_change.call_args.args[0]["is_storable"] is False
+    monkeypatch.setenv("FEL_SERVER","1")
+    with pytest.raises(ValueError):
+        products.complete(g,doc,[None])
 
 
 def test_auto_upload_range(c):

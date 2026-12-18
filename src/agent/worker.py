@@ -54,7 +54,9 @@ def run(job):
                                      (c.code,job["actor"])).fetchone()
             if not account or account[0] not in ("ADMIN","OPERATOR"):
                 raise PermissionError
-            if job["kind"]=="chat":
+            if job["kind"]=="manual":
+                result = execute(c,"manual",uid=data)
+            elif job["kind"]=="chat":
                 with database(c) as db:
                     result = respond(c,db,"OPERATOR",data["message"])
             else:
@@ -73,6 +75,10 @@ def run(job):
                         expires=NULL,payload=? WHERE id=?""",
                        (state,time.time(),json.dumps(result),
                         job["payload"] if state=="authorization" else "{}",job["id"]))
+        if job["kind"]=="manual" and "data" in locals() and "c" in locals():
+            import shutil
+            from .uploads import batch_path
+            shutil.rmtree(batch_path(c,data["batch"]), ignore_errors=True)
 
 
 def claim():

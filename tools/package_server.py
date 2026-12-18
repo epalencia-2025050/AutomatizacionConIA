@@ -10,7 +10,7 @@ files = [
     "src/processing/__init__.py", "src/processing/models.py", "src/processing/xml_reader.py",
 ]
 for name in ("__init__", "chat", "company", "engine", "fel", "gemini", "matching", "odoo",
-             "runtime", "sat", "server", "store", "web", "worker"):
+             "runtime", "sat", "server", "store", "web", "worker", "uploads"):
     files.append(f"src/agent/{name}.py")
 for name in ("__init__", "authentication", "browser", "downloader", "invoice_search"):
     files.append(f"src/sat/{name}.py")

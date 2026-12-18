@@ -5,6 +5,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 from .company import now
+from src.sat.authentication import SatAccessBlocked
 from .fel import parse, require, MAX_XML
 from .matching import match, normalize
 from .odoo import Odoo
@@ -75,7 +76,8 @@ def process(company, db, file, gateway, products, report, preview=False):
     selected = []
     for i, line in enumerate(doc["lines"], 1):
         product, reason = match(company, line, products, aliases)
-        line.update(analysis=labels[i-1], product=product["name"] if product else None,
+        line.update(analysis=labels[i-1], category=product.get("category") if product else None,
+                    product=product["name"] if product else None,
                     product_id=product["id"] if product else None, method=reason)
         selected.append(product)
         if product:
@@ -87,7 +89,10 @@ def process(company, db, file, gateway, products, report, preview=False):
                   (uid, i, doc["vendor"], line["description"], reason))
     query("UPDATE invoices SET document=?,path=? WHERE uuid=?", (json.dumps(doc,default=str),str(file),uid))
     state, move = "preview" if preview else "local", None
-    if company.upload and not preview:
+    if report["kind"]=="manual" and not all(labels):
+        state="preview"
+        report.setdefault("warnings",[]).append([uid,"En revisión. Gemini no completó el análisis."])
+    elif company.upload and not preview:
         require(doc["kind"] == "FACT", "tipo DTE pendiente")
         if company.review_category and None in selected and getattr(gateway, "version", None) == 20:
             try:
@@ -96,8 +101,16 @@ def process(company, db, file, gateway, products, report, preview=False):
             except Exception:
                 report.setdefault("warnings", []).append([uid, "Categoría disponible solo en revisión local"])
         def reserve():
-            query("UPDATE invoices SET reserved=1 WHERE uuid=?", (uid,))
+            query("UPDATE invoices SET reserved=1,document=? WHERE uuid=?", (json.dumps(doc,default=str),uid))
         move = gateway.draft(doc, raw, selected, reserve, bool(saved and saved["reserved"]), attachments)
+        if company.manage_products and move:
+            for i,line in enumerate(doc["lines"],1):
+                if line.get("category_review"):
+                    report.setdefault("warnings",[]).append([uid,i,line["category_review"]])
+                elif line.get("method")=="catálogo de empresa":
+                    report["matched"]+=1
+                    report[CATEGORY]-=1
+                    query("UPDATE review SET product=? WHERE uuid=? AND line=?",(line["product_id"],uid,i))
         state = "draft" if move else "duplicate"
         report["drafts" if move else "duplicates"] += 1
     query("UPDATE invoices SET state=?,move=?,confirmed=? WHERE uuid=?",
@@ -107,9 +120,11 @@ def process(company, db, file, gateway, products, report, preview=False):
 def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
             clock=None, fetch=download, connect=Odoo, uid=None):
     if role not in ("SYSTEM", "OPERATOR") or mode not in (
-            "tick", "resume", "sync", "download", "process", "retry", "preview", "submit", "analyze", "recover", "auto"):
+            "tick", "resume", "sync", "download", "process", "retry", "preview", "submit", "analyze", "recover", "auto","manual"):
         raise PermissionError
     if mode == "auto" and not company.upload:
+        raise PermissionError
+    if mode=="manual" and not (company.upload and company.model.startswith("gemini-")):
         raise PermissionError
     stamp = clock or now()
     with company.lock(), database(company) as db:
@@ -168,7 +183,11 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
                 report["source_run"]=uid
                 report["warnings"]=["Recuperación local de XML. PDF y análisis de IA pendientes."]
                 company=company.model_copy(update={"model":"","upload":False})
-            if mode in ("download","preview","recover","auto"):
+            if mode=="manual":
+                from .uploads import load_batch
+                report["downloaded"]=load_batch(company,uid,pending)
+                report["duplicates"]=uid["duplicates"]
+            if mode in ("download","preview","recover","auto","manual"):
                 paths = list(pending.glob("*.xml"))
             if mode in ("submit","analyze"):
                 row = db.execute("SELECT path,state FROM invoices WHERE uuid=?", (uid,)).fetchone()
@@ -237,7 +256,10 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
         except Exception as exc:
             state = "authorization" if isinstance(exc, PermissionError) else "error"
             reason = type(exc).__name__
-            if isinstance(exc, SatStepError):
+            if isinstance(exc, SatAccessBlocked):
+                report["blocked"] = True
+                reason = str(exc)
+            elif isinstance(exc, SatStepError):
                 reason = str(exc)
             elif stage == "SAT" and isinstance(exc, PermissionError):
                 reason = ("SAT no confirmó el acceso. Comprueba el inicio de sesión y el segundo factor en Agencia Virtual."

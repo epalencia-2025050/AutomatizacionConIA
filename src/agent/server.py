@@ -41,6 +41,12 @@ def create_app():
             return
         if request.host.lower()!=urlsplit(origin).netloc.lower():
             raise PermissionError
+        if request.path == "/api/upload":
+            request.max_content_length = 21 * 1024 * 1024
+            request.max_form_parts = 100
+            if request.headers.get("Origin") != origin or request.mimetype != "multipart/form-data":
+                raise PermissionError
+            return
         if request.method=="POST" and (request.headers.get("Origin")!=origin or not request.is_json):
             raise PermissionError
 
@@ -53,6 +59,8 @@ def create_app():
 
     @app.errorhandler(Exception)
     def failure(exc):
+        if isinstance(exc,HTTPException) and exc.code==429:
+            return jsonify(error="Demasiados intentos. Espera 15 minutos."),429
         if isinstance(exc,HTTPException):
             return jsonify(error="Solicitud no válida"),exc.code
         if isinstance(exc,PermissionError):
@@ -109,17 +117,55 @@ def create_app():
     def setup():
         return jsonify(configured=bool(rt.tenants()))
 
-    @app.post("/api/login")
-    def login():
-        data=request.get_json()
+    def limit_access():
         bucket=request.headers.get("X-Real-IP",request.remote_addr) if not local else request.remote_addr
         with rt.control(True) as db:
             if db.execute("SELECT count(*) FROM attempts WHERE bucket=? AND stamp>?",
                           (bucket,time.time()-900)).fetchone()[0]>=12:
-                return jsonify(error="Demasiados intentos. Espera 15 minutos."),429
+                from werkzeug.exceptions import TooManyRequests
+                raise TooManyRequests()
             db.execute("INSERT INTO attempts VALUES(?,?)",(bucket,time.time()))
+        return bucket
+
+    @app.post("/api/recovery")
+    def recovery():
+        a=account()
+        limit_access()
+        args=(a["code"],a["login"])
+        with rt.control() as db:
+            row=db.execute("SELECT password FROM accounts WHERE code=? AND login=?",args).fetchone()
+        if not row or not check_password_hash(row[0],request.get_json()["current"]):
+            raise PermissionError
+        key=secrets.token_urlsafe(32)
+        with rt.control(True) as db:
+            if not db.execute("SELECT 1 FROM accounts WHERE code=? AND login=? AND password=?",
+                              (*args,row[0])).fetchone():
+                raise PermissionError
+            db.execute("INSERT OR REPLACE INTO recovery VALUES(?,?,?,?)",
+                       (*args,hashlib.sha256(key.encode()).hexdigest(),time.time()+90*86400))
+            rt.event(db,*args,"recovery-issued")
+        return jsonify(key=key)
+
+    @app.post("/api/login")
+    def login():
+        data=request.get_json()
+        bucket=limit_access()
         code=data["code"].strip().upper()
         user=data["login"].strip().lower()
+        if data.get("recover"):
+            digest=hashlib.sha256(data["recovery"].strip().encode()).hexdigest()
+            args=(code,user)
+            with rt.control(True) as db:
+                if not db.execute("DELETE FROM recovery WHERE code=? AND login=? AND digest=? AND expires>?",
+                                  (*args,digest,time.time())).rowcount:
+                    raise PermissionError
+                hashed=rt.password_hash(user,data["password"])
+                if not db.execute("UPDATE accounts SET password=? WHERE code=? AND login=?",
+                                  (hashed,*args)).rowcount:
+                    raise PermissionError
+                db.execute("DELETE FROM sessions WHERE code=? AND login=?",args)
+                rt.event(db,*args,"recovery-used")
+            return jsonify(reset=True)
         if data.get("create"):
             bootstrap=Path(os.environ["FEL_BOOTSTRAP_FILE"]).read_text().strip()
             if len(bootstrap)<32 or not hmac.compare_digest(bootstrap,data["bootstrap"]):
@@ -131,6 +177,9 @@ def create_app():
             raise PermissionError
         token=secrets.token_urlsafe(32)
         with rt.control(True) as db:
+            if not db.execute("SELECT 1 FROM accounts WHERE code=? AND login=? AND password=?",
+                              (code,user,row[0])).fetchone():
+                raise PermissionError
             db.execute("DELETE FROM attempts WHERE bucket=?",(bucket,))
             db.execute("DELETE FROM sessions WHERE id=?",(sid(),))
             db.execute("INSERT INTO sessions VALUES(?,?,?,?)",
@@ -164,6 +213,7 @@ def create_app():
                               (hashed,*args,old)).rowcount:
                 raise PermissionError
             db.execute("DELETE FROM sessions WHERE code=? AND login=?",args)
+            db.execute("DELETE FROM recovery WHERE code=? AND login=?",args)
             rt.event(db,*args,"password")
         return jsonify(ok=True)
 
@@ -210,6 +260,7 @@ def create_app():
                     db.execute("INSERT OR REPLACE INTO accounts VALUES(?,?,?,?)",
                                (c.code,login,hashed,data["role"]))
                 db.execute("DELETE FROM sessions WHERE code=? AND login=?",(c.code,login))
+                db.execute("DELETE FROM recovery WHERE code=? AND login=?",(c.code,login))
         elif action=="calendar":
             if data["enabled"] and not (c.sat_authorized and c.company_id and c.upload and c.units and c.taxes):
                 return jsonify(error="Verifica SAT, Odoo y los mapeos antes de activar."),400
@@ -233,6 +284,34 @@ def create_app():
         with rt.control(True) as db:
             rt.event(db,c.code,a["login"],action)
         return jsonify(ok=True)
+
+    @app.post("/api/upload")
+    def upload():
+        from .uploads import stage
+        a=account()
+        if a["role"] not in ("ADMIN","OPERATOR"):
+            raise PermissionError
+        c=rt.tenants()[a["code"]]
+        if not (c.upload and c.company_id and c.units and c.taxes and c.model.startswith("gemini-")):
+            return jsonify(error="Verifica Gemini, Odoo, unidades e IVA antes de importar."),400
+        if not healthy():
+            return jsonify(error="El procesador no responde."),503
+        files=request.files.getlist("files")
+        if not files or sum(len(f.stream.read()) for f in files)>20*1024*1024:
+            return jsonify(error="Selecciona archivos de hasta 20 MB en total."),400
+        for f in files:
+            f.stream.seek(0)
+        try:
+            job=stage(c,files,lambda payload:rt.enqueue(c.code,a["login"],"manual",payload))
+        except sqlite3.IntegrityError:
+            return jsonify(error="Ya hay un trabajo activo. Espera a que termine."),409
+        except Exception as exc:
+            message={"receptor":"El NIT receptor no coincide con tu empresa.",
+                     "conflicto":"Hay XML distintos con el mismo UUID.",
+                     "tipo":"Solo se admiten facturas FEL de tipo FACT.",
+                     "archivo":"El ZIP debe contener exclusivamente XML sin contraseña."}
+            return jsonify(error=message.get(str(exc),"Revisa el XML, los importes y los límites del ZIP.")+" No se importó el lote."),400
+        return jsonify(queued=job),202
 
     @app.post("/api/fel")
     @app.post("/api/agent")
@@ -299,4 +378,4 @@ if __name__=="__main__":
     from waitress import serve
     os.umask(0o077)
     serve(create_app(),host=os.environ.get("FEL_BIND","127.0.0.1"),
-          port=int(os.environ.get("FEL_PORT","8080")),threads=8,max_request_body_size=16384)
+          port=int(os.environ.get("FEL_PORT","8080")),threads=8,max_request_body_size=21*1024*1024)

@@ -1,5 +1,19 @@
 # Agente FEL en Linux con Docker Compose
 
+## Importar archivos sin consultar la SAT
+
+En **Importar facturas XML o ZIP**, selecciona hasta 100 XML de compras tipo FACT, sueltos o en ZIP sin contraseña. Pulsa **Analizar y crear borradores**. El envío admite 20 MiB en total, un máximo de 10 millones de bytes por XML y 50 millones de bytes descomprimidos. Si hay un archivo inválido, corrígelo y vuelve a enviar el lote. Usa solo originales de una fuente confiable. La validación estructural y del NIT no certifica la autenticidad de la firma.
+
+Administración y Operación pueden importar. Configura Gemini, Odoo, IVA y unidades previamente. Las descripciones se envían a Gemini. Las facturas sin análisis válido quedan en revisión. La bandeja indica qué borradores fueron verificados en Odoo. El navegador puede cerrarse una vez que el trabajo esté en cola.
+
+Si se usa Nginx delante de la aplicación, permite un cuerpo multipart de 21 MiB para POST /api/upload. Mantén los límites de las demás rutas.
+
+## Recuperar el acceso desde el navegador
+
+Antes de olvidar la contraseña, abre **Contraseña y recuperación de mi cuenta**, escribe tu contraseña actual y pulsa **Generar clave de recuperación**. Guarda la clave en un gestor de contraseñas. Se muestra durante 60 segundos y sirve una vez durante 90 días. Generar otra clave o cambiar tu contraseña invalida la anterior.
+
+En **Olvidé mi contraseña**, indica empresa, usuario, clave de recuperación y contraseña nueva de al menos 12 caracteres. Se cerrarán todas las sesiones de esa cuenta. Vuelve a entrar y genera otra clave. Si no guardaste una clave vigente, solicita a otro administrador de tu empresa que restablezca tu acceso.
+
 ## Qué se instala
 
 Caddy recibe las conexiones HTTPS en el dominio elegido. Waitress sirve el portal Python y los permisos de cada empresa. Un proceso independiente revisa el calendario cada 25 segundos, ejecuta Playwright sin escritorio y consume una cola de trabajos SQLite. La página puede cerrarse. Se mantiene un trabajo activo por empresa y hasta tres empresas en paralelo. Usa una sola instancia de cada servicio y un solo host con disco persistente local.
