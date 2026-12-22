@@ -32,8 +32,10 @@ html[data-server] #legacyAccess,html[data-server] #codeLabel{display:none}
 #manualBox{border-top:3px solid #08695e}
 #manualFiles{width:100%;border:1px dashed #71a69f;background:#f4faf9}
 #manualStatus{white-space:pre-line;overflow-wrap:anywhere;margin:12px 0 0}
+.back-dash{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:10px;border:1px solid #c7d4df;background:white;color:#17344a;font-size:13.5px;font-weight:600;text-decoration:none}
+.back-dash:hover{border-color:#08695e;color:#08695e;background:#edf7f5}
 </style>
-<header><div><h1>Documentos FEL</h1><small>Guatemala · Facturas recibidas de la SAT</small></div><span class="tag">Odoo · Solo borradores</span></header>
+<header><div><h1>Documentos FEL</h1><small>Guatemala · Facturas recibidas de la SAT</small></div><div class="row" style="align-items:center"><a href="/" class="back-dash">← Regresar al Dashboard</a><span class="tag">Odoo · Solo borradores</span></div></header>
 <section><div class="row"><strong id="account"></strong><label id="codeLabel">Empresa <input id="code" autocomplete="off" size="12" value="EMPRESA"></label>
 <label id="legacyAccess">Acceso <input type="password" id="token" autocomplete="off"></label>
 <button type="button" hidden id="getAccess">Obtener mi clave</button>

@@ -18,6 +18,7 @@ from src.utils.logger import setup_logger
 
 STATIC_ASSETS = {
     "/agente": (Path(__file__).with_name("agente.html"), "text/html; charset=utf-8"),
+    "/cuentas": (Path(__file__).with_name("cuentas.html"), "text/html; charset=utf-8"),
     "/": (Path(__file__).with_name("index.html"), "text/html; charset=utf-8"),
     "/consulta": (Path(__file__).with_name("consulta.html"), "text/html; charset=utf-8"),
     "/facturas": (Path(__file__).with_name("facturas.html"), "text/html; charset=utf-8"),
@@ -100,19 +101,54 @@ class DashboardState:
         self.logs = deque(maxlen=150)
         self.log_number = 0
 
+    _NOISE_PREFIXES = (
+        "BD lista en",
+        "DOM de resultados",
+        "DOM del área",
+        "DOM de diagnóstico",
+        "Frame del formulario",
+        "Operando en iframe",
+        "Menú lateral abierto",
+        "Sesión guardada en",
+        "Archivo de sesión eliminado",
+        "Cookies del navegador",
+        "Backup de hoy ya existe",
+        "Validando sesión contra",
+        "Reutilizando sesión guardada",
+        "HTTP ",
+    )
+
     def add_log(self, record: logging.LogRecord) -> None:
+        raw = record.getMessage()
+        if record.levelno < logging.WARNING and any(
+                raw.startswith(p) for p in self._NOISE_PREFIXES):
+            return
+        msg = self._format_record(record)
+        if not msg:
+            return
         with self.lock:
+            if self.logs and self.logs[-1]["message"] == msg:
+                return
             self.log_number += 1
             self.logs.append({
                 "id": self.log_number,
                 "time": datetime.fromtimestamp(record.created).strftime("%H:%M:%S"),
                 "level": record.levelname,
-                "message": self._format_record(record),
+                "message": msg,
             })
 
     @staticmethod
     def _format_record(record: logging.LogRecord) -> str:
-        return record.getMessage()
+        text = record.getMessage().strip()
+        # Ocultar rutas absolutas de Windows/Unix dejando solo el nombre del archivo
+        text = re.sub(
+            r"[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n']+\\)*([^\\/:*?\"<>|\r\n']+)",
+            r"\1",
+            text,
+        )
+        # Ocultar URLs con parámetros técnicos (ej. tokens o claves en querystring)
+        text = re.sub(r"https?://\S+", "portal en línea", text)
+        return text
 
     def snapshot(self, after_id: int = 0) -> dict:
         with self.lock:
@@ -266,7 +302,12 @@ class Dashboard:
             repository.close()
 
 
-def make_handler(dashboard: Dashboard):
+def make_handler(dashboard: Dashboard, account_manager=None, queue_runner=None):
+    from src.agent.accounts import AccountManager, SequentialQueueRunner
+
+    accounts_mgr = account_manager or AccountManager()
+    seq_runner = queue_runner or SequentialQueueRunner(accounts_mgr)
+
     class RequestHandler(BaseHTTPRequestHandler):
         server_version = "SATDashboard"
         sys_version = ""
@@ -276,10 +317,22 @@ def make_handler(dashboard: Dashboard):
                 self._json(403, {"error": "Host no permitido."})
                 return
             parsed = urlsplit(self.path)
+            if parsed.path == "/favicon.ico":
+                self._send(204, b"", "image/x-icon")
+                return
             if parsed.path == "/api/agent/setup":
                 self._json(200, {"configured": COMPANY_FILE.exists()})
                 return
-            if COMPANY_FILE.exists() and parsed.path != "/agente":
+            if parsed.path == "/api/accounts":
+                self._json(200, {
+                    "accounts": accounts_mgr.list_accounts(),
+                    "master": accounts_mgr.get_master(),
+                })
+                return
+            if parsed.path == "/api/accounts/queue":
+                self._json(200, seq_runner.snapshot())
+                return
+            if COMPANY_FILE.exists() and dashboard is None and parsed.path not in ("/agente", "/cuentas", "/styles.css", "/app.js"):
                 if parsed.path.startswith("/api/"):
                     self._json(403, {"error": "Usa el agente con tu rol de empresa."})
                     return
@@ -325,7 +378,7 @@ def make_handler(dashboard: Dashboard):
                 self._json(403, {"error": "Host no permitido."})
                 return
             route = urlsplit(self.path).path
-            if route not in ("/api/tasks", "/api/agent", "/api/fel", "/api/local-access"):
+            if route not in ("/api/tasks", "/api/agent", "/api/fel", "/api/local-access", "/api/accounts"):
                 self._json(404, {"error": "Recurso no encontrado."})
                 return
             origin = self.headers.get("Origin")
@@ -356,6 +409,57 @@ def make_handler(dashboard: Dashboard):
                         self._json(403, {"error":"Acceso no autorizado. Revisa la empresa y confirma el código en Windows."})
                     else:
                         self._json(200, {"token":token})
+                    return
+                if route == "/api/accounts":
+                    action = str(payload.get("action") or "").strip().lower()
+                    try:
+                        if action == "save":
+                            out = accounts_mgr.save_account(payload)
+                            self._json(200, out)
+                        elif action == "save_master":
+                            out = accounts_mgr.save_master(payload)
+                            self._json(200, out)
+                        elif action == "test_master":
+                            out = accounts_mgr.test_master(payload)
+                            self._json(200 if out.get("ok") else 400, out)
+                        elif action == "import_master":
+                            out = accounts_mgr.import_from_master()
+                            self._json(200, out)
+                        elif action == "toggle":
+                            out = accounts_mgr.set_enabled(
+                                str(payload.get("code") or ""),
+                                bool(payload.get("enabled")),
+                            )
+                            self._json(200, out)
+                        elif action == "test":
+                            out = accounts_mgr.test_connection(payload)
+                            self._json(200 if out.get("ok") else 400, out)
+                        elif action == "delete":
+                            out = accounts_mgr.delete_account(
+                                str(payload.get("code") or ""),
+                                confirm_step1=bool(payload.get("confirm_step1")),
+                                confirm_step2=bool(payload.get("confirm_step2")),
+                                confirm_code=str(payload.get("confirm_code") or ""),
+                            )
+                            self._json(200, out)
+                        elif action == "run_all":
+                            from datetime import date as _date
+                            s_val = _date.fromisoformat(payload["start"]) if payload.get("start") else None
+                            e_val = _date.fromisoformat(payload["end"]) if payload.get("end") else None
+                            out = seq_runner.start_background(
+                                mode=str(payload.get("mode") or "sync"),
+                                start=s_val, end=e_val,
+                            )
+                            self._json(202, out)
+                        else:
+                            self._json(400, {"error": f"Acción no soportada: {action!r}"})
+                    except ValueError as exc:
+                        self._json(400, {"error": str(exc)})
+                    except RuntimeError as exc:
+                        self._json(409, {"error": str(exc)})
+                    except Exception:
+                        LOG.exception("Error procesando /api/accounts (%s).", action)
+                        self._json(500, {"error": "No se pudo completar la operación."})
                     return
                 if route in ("/api/agent","/api/fel"):
                     from src.agent.chat import chat
@@ -425,7 +529,7 @@ def make_handler(dashboard: Dashboard):
 
 
 def main() -> None:
-    dashboard = None if COMPANY_FILE.exists() else Dashboard()
+    dashboard = Dashboard()
     try:
         server = ThreadingHTTPServer(
             ("127.0.0.1", 8765), make_handler(dashboard))

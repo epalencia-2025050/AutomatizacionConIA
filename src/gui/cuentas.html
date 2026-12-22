@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Cuentas de Odoo | Centro de control DTE</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <div class="brand-mark">DTE</div>
+        <div>
+          <div class="brand-name">Control de facturas</div>
+          <div class="brand-caption">SAT Guatemala</div>
+        </div>
+      </div>
+
+      <div class="nav-label">Panel de trabajo</div>
+      <nav class="nav-list">
+        <a class="nav-item" href="/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Resumen
+        </a>
+        <a class="nav-item" href="/consulta">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Consultar y descargar
+        </a>
+        <a class="nav-item" href="/facturas">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Facturas registradas
+        </a>
+        <a class="nav-item active" href="/cuentas">Cuentas de Odoo</a>
+        <a class="nav-item" href="/agente">Agente FEL</a>
+      </nav>
+
+      <div class="side-card">
+        <div class="side-card-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Credenciales protegidas
+        </div>
+        <p>Las API Keys se cifran en el almacén seguro del equipo y nunca se muestran en pantalla.</p>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">Administración multi-compañía</div>
+          <h1>Cuentas de Odoo</h1>
+          <p class="subtitle">Configura tu conexión maestra, importa compañías y ejecuta la cola secuencial automática.</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-run-all" type="button" class="btn btn-primary">Ejecutar cuentas activas</button>
+        </div>
+      </header>
+
+      <section class="cards" style="grid-template-columns:repeat(3,minmax(0,1fr));" aria-label="Resumen de cuentas">
+        <div class="card">
+          <div class="card-top"><span class="card-label">Total cuentas</span></div>
+          <div class="card-value" id="kpi-acc-total">0</div>
+          <div class="card-foot">Empresas registradas</div>
+        </div>
+        <div class="card">
+          <div class="card-top"><span class="card-label">Activas en cola</span></div>
+          <div class="card-value" id="kpi-acc-active">0</div>
+          <div class="card-foot">Se procesan en orden</div>
+        </div>
+        <div class="card">
+          <div class="card-top"><span class="card-label">Pausadas</span></div>
+          <div class="card-value" id="kpi-acc-paused">0</div>
+          <div class="card-foot">Omitidas sin perder historial</div>
+        </div>
+      </section>
+
+      <section id="queue-card" class="panel" style="display:none; margin-bottom:20px;">
+        <div class="panel-heading">
+          <div>
+            <h2>Cola secuencial automática</h2>
+            <p id="queue-status" class="panel-description"></p>
+          </div>
+        </div>
+        <div class="progress-track"><div id="queue-progress" class="progress-fill" style="width:0%;"></div></div>
+        <div id="queue-results" class="queue-list"></div>
+      </section>
+
+      <section class="panel" style="margin-bottom:20px;">
+        <div class="panel-heading">
+          <div>
+            <h2>Conexión maestra de Odoo</h2>
+            <p class="panel-description">Configura una sola vez tu instancia maestra para importar automáticamente tus compañías.</p>
+          </div>
+          <span id="master-badge" class="badge">Sin configurar</span>
+        </div>
+        <form id="master-form">
+          <div class="form-row">
+            <div class="field">
+              <label for="m-url">URL maestra de Odoo (https://...) *</label>
+              <input id="m-url" type="url" placeholder="https://contasjmg.odoo.com" required>
+            </div>
+            <div class="field">
+              <label for="m-db">Base de datos maestra *</label>
+              <input id="m-db" type="text" placeholder="contasjmg" required>
+            </div>
+            <div class="field">
+              <label for="m-user">Usuario / Correo maestro (Odoo 19)</label>
+              <input id="m-user" type="text" placeholder="admin@firma.com">
+            </div>
+            <div class="field">
+              <label for="m-key">API Key maestra de Odoo (cifrada)</label>
+              <input id="m-key" type="password" autocomplete="new-password" placeholder="Dejar vacío para conservar la actual">
+            </div>
+          </div>
+          <div class="actions-group">
+            <div class="actions-primary">
+              <button type="submit" class="btn btn-primary">Guardar conexión maestra</button>
+              <button id="btn-test-master" type="button" class="btn">Probar conexión</button>
+              <button id="btn-import-master" type="button" class="btn">Importar compañías desde Odoo</button>
+            </div>
+          </div>
+          <div id="master-msg" class="feedback-banner" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+
+      <section class="panel" style="margin-bottom:20px;">
+        <div class="panel-heading">
+          <div>
+            <h2 id="form-title">Agregar o editar empresa</h2>
+            <p class="panel-description">Con la conexión maestra activa solo necesitas Código, Nombre y NIT.</p>
+          </div>
+        </div>
+        <form id="account-form">
+          <label class="check-row" style="margin-top:0; margin-bottom:14px;">
+            <input id="f-use-master" type="checkbox">
+            Usar conexión maestra de Odoo (heredar URL, base de datos y API Key)
+          </label>
+          <div class="form-row">
+            <div class="field">
+              <label for="f-code">Código interno (MAYÚSCULAS) *</label>
+              <input id="f-code" type="text" placeholder="EMPRESA_01" required>
+            </div>
+            <div class="field">
+              <label for="f-name">Nombre de la empresa en Odoo *</label>
+              <input id="f-name" type="text" placeholder="Comercial Ejemplo, S.A." required>
+            </div>
+            <div class="field">
+              <label for="f-nit">NIT (sin guiones) *</label>
+              <input id="f-nit" type="text" placeholder="120271397" required>
+            </div>
+            <div class="field">
+              <label for="f-cid">ID de compañía en Odoo (opcional)</label>
+              <input id="f-cid" type="number" min="1" placeholder="Autodetectar por NIT">
+            </div>
+          </div>
+          <div id="custom-odoo-fields" class="form-row" style="margin-top:14px;">
+            <div class="field">
+              <label for="f-url">URL de Odoo (https://...) *</label>
+              <input id="f-url" type="url" placeholder="https://contasjmg.odoo.com" required>
+            </div>
+            <div class="field">
+              <label for="f-db">Base de datos de Odoo *</label>
+              <input id="f-db" type="text" placeholder="contasjmg" required>
+            </div>
+            <div class="field">
+              <label for="f-user">Usuario / Correo de Odoo</label>
+              <input id="f-user" type="text" placeholder="contabilidad@empresa.com">
+            </div>
+            <div class="field">
+              <label for="f-key">API Key / Contraseña de Odoo (cifrada)</label>
+              <input id="f-key" type="password" autocomplete="new-password" placeholder="Dejar vacío para conservar la actual">
+            </div>
+          </div>
+          <div style="display:flex; gap:18px; flex-wrap:wrap;">
+            <label class="check-row"><input id="f-enabled" type="checkbox" checked> Activa en cola automática</label>
+            <label class="check-row"><input id="f-upload" type="checkbox"> Permitir crear borradores en Odoo</label>
+          </div>
+          <div class="actions-group">
+            <div class="actions-primary">
+              <button type="submit" class="btn btn-primary">Guardar cuenta</button>
+              <button id="btn-test" type="button" class="btn">Probar conexión</button>
+              <button id="btn-clear" type="button" class="btn">Limpiar</button>
+            </div>
+          </div>
+          <div id="form-msg" class="feedback-banner" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+
+      <section class="panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Cuentas registradas (<span id="acc-count">0</span>)</h2>
+            <p class="panel-description">Pausa empresas temporalmente o elimínalas con confirmación en 3 pasos.</p>
+          </div>
+          <div class="search-wrap" style="max-width:300px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="acc-search" type="search" placeholder="Buscar por código, empresa o NIT…">
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Código / Empresa</th>
+                <th>NIT</th>
+                <th>Odoo / Compañía</th>
+                <th>Credenciales</th>
+                <th>Estado</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="acc-body">
+              <tr><td colspan="6" class="empty">Cargando cuentas…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="footer">Automatización local · Los datos permanecen en este equipo</div>
+    </main>
+  </div>
+
+  <!-- Modal de Eliminación Segura con 3 Validaciones Conscientes -->
+  <div id="delete-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <h2 class="modal-title">Eliminar cuenta: <span id="del-code-label" class="mono"></span></h2>
+
+      <div class="modal-steps-bar">
+        <div id="pill-step-1" class="modal-step-pill current">1. CONFIRMAR</div>
+        <div id="pill-step-2" class="modal-step-pill">2. RESPALDO</div>
+        <div id="pill-step-3" class="modal-step-pill">3. CÓDIGO</div>
+      </div>
+
+      <div id="del-step-1" class="modal-step active">
+        <p style="margin:0 0 10px;">¿Confirmas que deseas iniciar la eliminación de <strong id="del-name-1"></strong>?</p>
+        <div class="modal-alert">
+          Si la empresa solo dejó de operar temporalmente, utiliza <strong>Pausar</strong> para conservar sus credenciales e historial.
+        </div>
+        <div class="actions-row" style="justify-content:flex-end; margin-top:16px;">
+          <button type="button" class="btn" onclick="cerrarModalEliminar()">Cancelar</button>
+          <button id="del-next-1" type="button" class="btn btn-danger">Continuar (1/3)</button>
+        </div>
+      </div>
+
+      <div id="del-step-2" class="modal-step">
+        <p style="margin:0 0 10px;">Esta acción eliminará la cuenta y borrará permanentemente sus credenciales cifradas.</p>
+        <label class="check-row" style="align-items:flex-start; margin-top:8px;">
+          <input id="del-check-2" type="checkbox" style="margin-top:2px;">
+          <span>Confirmo que respaldé la información fiscal y entiendo que esta acción no se puede deshacer.</span>
+        </label>
+        <div class="actions-row" style="justify-content:flex-end; margin-top:16px;">
+          <button type="button" class="btn" onclick="cerrarModalEliminar()">Cancelar</button>
+          <button id="del-next-2" type="button" class="btn btn-danger" disabled>Continuar (2/3)</button>
+        </div>
+      </div>
+
+      <div id="del-step-3" class="modal-step">
+        <p style="margin:0 0 8px;">Escribe el código <strong id="del-code-3" class="mono" style="color:var(--accent);"></strong> para autorizar la eliminación definitiva:</p>
+        <input id="del-input-3" type="text" class="input-mono" placeholder="Código exacto">
+        <p id="del-err" style="color:#FCA5A5; font-size:12px; margin:8px 0 0;"></p>
+        <div class="actions-row" style="justify-content:flex-end; margin-top:16px;">
+          <button type="button" class="btn" onclick="cerrarModalEliminar()">Cancelar</button>
+          <button id="del-confirm-3" type="button" class="btn btn-danger" disabled>Eliminar definitivamente (3/3)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let todasCuentas = [];
+    let masterConfig = { configured: false, url: '', database: '', has_user: false, has_key: false };
+    let cuentaEliminar = null;
+    let queueTimer = null;
+
+    function mostrarMensajeEn(id, texto, tipo = 'info') {
+      const box = document.getElementById(id);
+      if (!texto) {
+        box.className = 'feedback-banner';
+        box.textContent = '';
+        return;
+      }
+      box.className = `feedback-banner visible ${tipo}`;
+      box.textContent = texto;
+    }
+
+    function mostrarMensaje(texto, tipo = 'info') {
+      mostrarMensajeEn('form-msg', texto, tipo);
+    }
+
+    function actualizarCamposOdoo() {
+      const useMaster = document.getElementById('f-use-master').checked;
+      const box = document.getElementById('custom-odoo-fields');
+      box.style.display = useMaster ? 'none' : 'grid';
+      document.getElementById('f-url').required = !useMaster;
+      document.getElementById('f-db').required = !useMaster;
+    }
+
+    function renderMaster() {
+      const badge = document.getElementById('master-badge');
+      if (masterConfig.configured) {
+        badge.className = 'badge ok';
+        badge.textContent = 'CONFIGURADA';
+      } else {
+        badge.className = 'badge';
+        badge.textContent = 'SIN CONFIGURAR';
+      }
+      if (masterConfig.url && !document.getElementById('m-url').value) {
+        document.getElementById('m-url').value = masterConfig.url;
+      }
+      if (masterConfig.database && !document.getElementById('m-db').value) {
+        document.getElementById('m-db').value = masterConfig.database;
+      }
+      if (masterConfig.configured && !document.getElementById('f-code').value) {
+        document.getElementById('f-use-master').checked = true;
+      }
+      actualizarCamposOdoo();
+    }
+
+    async function apiAccounts(payload) {
+      const res = await fetch('/api/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    function leerFormulario() {
+      const useMaster = document.getElementById('f-use-master').checked;
+      return {
+        code: document.getElementById('f-code').value.trim().toUpperCase(),
+        name: document.getElementById('f-name').value.trim(),
+        nit: document.getElementById('f-nit').value.trim(),
+        use_master: useMaster,
+        url: useMaster ? '' : document.getElementById('f-url').value.trim(),
+        database: useMaster ? '' : document.getElementById('f-db').value.trim(),
+        company_id: document.getElementById('f-cid').value.trim() || null,
+        ODOO_USER: useMaster ? '' : document.getElementById('f-user').value.trim(),
+        ODOO_KEY: useMaster ? '' : document.getElementById('f-key').value.trim(),
+        enabled: document.getElementById('f-enabled').checked,
+        upload: document.getElementById('f-upload').checked,
+      };
+    }
+
+    function leerFormularioMaestro() {
+      return {
+        url: document.getElementById('m-url').value.trim(),
+        database: document.getElementById('m-db').value.trim(),
+        ODOO_USER: document.getElementById('m-user').value.trim(),
+        ODOO_KEY: document.getElementById('m-key').value.trim(),
+      };
+    }
+
+    function cargarEnFormulario(acc) {
+      document.getElementById('f-use-master').checked = false;
+      actualizarCamposOdoo();
+      document.getElementById('f-code').value = acc.code;
+      document.getElementById('f-name').value = acc.name;
+      document.getElementById('f-nit').value = acc.nit;
+      document.getElementById('f-url').value = acc.url;
+      document.getElementById('f-db').value = acc.database;
+      document.getElementById('f-cid').value = acc.company_id || '';
+      document.getElementById('f-user').value = '';
+      document.getElementById('f-key').value = '';
+      document.getElementById('f-enabled').checked = !!acc.enabled;
+      document.getElementById('f-upload').checked = !!acc.upload;
+      mostrarMensaje(`Editando ${acc.code}. Deja usuario/clave vacíos para conservar las credenciales actuales.`, 'info');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function actualizarKpis() {
+      const total = todasCuentas.length;
+      const activas = todasCuentas.filter(a => a.enabled).length;
+      document.getElementById('kpi-acc-total').textContent = total;
+      document.getElementById('kpi-acc-active').textContent = activas;
+      document.getElementById('kpi-acc-paused').textContent = total - activas;
+    }
+
+    function renderTabla() {
+      actualizarKpis();
+      const q = document.getElementById('acc-search').value.trim().toLowerCase();
+      const filtradas = todasCuentas.filter(a =>
+        !q || a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q) || a.nit.toLowerCase().includes(q)
+      );
+      document.getElementById('acc-count').textContent = filtradas.length;
+      const tbody = document.getElementById('acc-body');
+      if (!filtradas.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty">No hay cuentas registradas.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = '';
+      for (const acc of filtradas) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><span class="col-emisor mono">${acc.code}</span><span class="col-sub">${acc.name}</span></td>
+          <td class="col-mono">${acc.nit}</td>
+          <td>${acc.url}<span class="col-sub mono">BD: ${acc.database}${acc.company_id ? ' · ID #' + acc.company_id : ''}</span></td>
+          <td>${acc.has_odoo_key ? '<span class="badge ok">API KEY OK</span>' : '<span class="badge bad">SIN CLAVE</span>'}</td>
+          <td>${acc.enabled ? '<span class="badge ok">ACTIVA</span>' : '<span class="badge">PAUSADA</span>'}</td>
+          <td>
+            <div class="actions-row">
+              <button type="button" class="btn btn-sm" data-toggle="${acc.code}">${acc.enabled ? 'Pausar' : 'Activar'}</button>
+              <button type="button" class="btn btn-sm" data-edit="${acc.code}">Editar</button>
+              <button type="button" class="btn btn-sm btn-danger-outline" data-del="${acc.code}">Eliminar</button>
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      }
+      tbody.querySelectorAll('[data-toggle]').forEach(btn => {
+        btn.onclick = async () => {
+          const code = btn.getAttribute('data-toggle');
+          const acc = todasCuentas.find(a => a.code === code);
+          await apiAccounts({ action: 'toggle', code, enabled: !acc.enabled });
+          await cargarCuentas();
+        };
+      });
+      tbody.querySelectorAll('[data-edit]').forEach(btn => {
+        btn.onclick = () => {
+          const acc = todasCuentas.find(a => a.code === btn.getAttribute('data-edit'));
+          if (acc) cargarEnFormulario(acc);
+        };
+      });
+      tbody.querySelectorAll('[data-del]').forEach(btn => {
+        btn.onclick = () => {
+          const acc = todasCuentas.find(a => a.code === btn.getAttribute('data-del'));
+          if (acc) abrirModalEliminar(acc);
+        };
+      });
+    }
+
+    async function cargarCuentas() {
+      const res = await fetch('/api/accounts');
+      const data = await res.json();
+      todasCuentas = data.accounts || [];
+      if (data.master) masterConfig = data.master;
+      renderMaster();
+      renderTabla();
+    }
+
+    function abrirModalEliminar(acc) {
+      cuentaEliminar = acc;
+      document.getElementById('del-code-label').textContent = acc.code;
+      document.getElementById('del-name-1').textContent = `${acc.name} (${acc.code})`;
+      document.getElementById('del-code-3').textContent = acc.code;
+      document.getElementById('del-check-2').checked = false;
+      document.getElementById('del-next-2').disabled = true;
+      document.getElementById('del-input-3').value = '';
+      document.getElementById('del-confirm-3').disabled = true;
+      document.getElementById('del-err').textContent = '';
+      mostrarPaso(1);
+      document.getElementById('delete-modal').classList.add('open');
+    }
+
+    function mostrarPaso(n) {
+      for (const i of [1, 2, 3]) {
+        document.getElementById('del-step-' + i).classList.toggle('active', i === n);
+        const pill = document.getElementById('pill-step-' + i);
+        pill.className = 'modal-step-pill' + (i === n ? ' current' : i < n ? ' done' : '');
+      }
+    }
+
+    function cerrarModalEliminar() {
+      document.getElementById('delete-modal').classList.remove('open');
+      cuentaEliminar = null;
+    }
+
+    document.getElementById('del-next-1').onclick = () => mostrarPaso(2);
+    document.getElementById('del-check-2').onchange = (e) => {
+      document.getElementById('del-next-2').disabled = !e.target.checked;
+    };
+    document.getElementById('del-next-2').onclick = () => mostrarPaso(3);
+    document.getElementById('del-input-3').oninput = (e) => {
+      const ok = cuentaEliminar && e.target.value.trim().toUpperCase() === cuentaEliminar.code;
+      document.getElementById('del-confirm-3').disabled = !ok;
+    };
+    document.getElementById('del-confirm-3').onclick = async () => {
+      if (!cuentaEliminar) return;
+      const out = await apiAccounts({
+        action: 'delete',
+        code: cuentaEliminar.code,
+        confirm_step1: true,
+        confirm_step2: document.getElementById('del-check-2').checked,
+        confirm_code: document.getElementById('del-input-3').value.trim(),
+      });
+      if (!out.ok) {
+        document.getElementById('del-err').textContent = out.data.error || 'No se pudo eliminar.';
+        return;
+      }
+      cerrarModalEliminar();
+      await cargarCuentas();
+    };
+
+    document.getElementById('btn-test').onclick = async () => {
+      mostrarMensaje('Probando conexión contra Odoo…', 'info');
+      const out = await apiAccounts({ action: 'test', ...leerFormulario() });
+      if (out.ok && out.data.ok) {
+        if (out.data.company_id && !document.getElementById('f-cid').value) {
+          document.getElementById('f-cid').value = out.data.company_id;
+        }
+        mostrarMensaje(out.data.message, 'ok');
+      } else {
+        mostrarMensaje('Error: ' + (out.data.error || 'No se pudo conectar.'), 'err');
+      }
+    };
+
+    document.getElementById('account-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const out = await apiAccounts({ action: 'save', ...leerFormulario() });
+      if (out.ok) {
+        mostrarMensaje(`Cuenta ${out.data.code} guardada correctamente.`, 'ok');
+        ev.target.reset();
+        document.getElementById('f-enabled').checked = true;
+        await cargarCuentas();
+      } else {
+        mostrarMensaje('Error: ' + (out.data.error || 'No se pudo guardar.'), 'err');
+      }
+    };
+
+    document.getElementById('btn-clear').onclick = () => {
+      document.getElementById('account-form').reset();
+      document.getElementById('f-enabled').checked = true;
+      mostrarMensaje('');
+      renderMaster();
+    };
+
+    async function actualizarCola() {
+      const res = await fetch('/api/accounts/queue');
+      const q = await res.json();
+      const card = document.getElementById('queue-card');
+      if (!q.running && !q.started) return;
+      card.style.display = 'flex';
+      const total = Math.max(1, q.total || 1);
+      const done = (q.resultados || []).length;
+      const pct = q.running ? Math.min(95, Math.round((done / total) * 100)) : 100;
+      document.getElementById('queue-progress').style.width = `${pct}%`;
+      document.getElementById('queue-status').textContent = q.running
+        ? `PROCESANDO ${q.current_index}/${q.total}: ${q.current_code} · OK=${q.exitosas} ERR=${q.errores}`
+        : `FINALIZADO (${q.total}): OK=${q.exitosas} · ERR=${q.errores}`;
+      document.getElementById('queue-results').innerHTML = (q.resultados || []).map(r =>
+        `<div class="queue-item">
+          <div><strong class="mono">${r.code}</strong> · ${r.name}${r.error ? ' — ' + r.error : ''}</div>
+          <span class="badge ${r.status === 'ok' ? 'ok' : 'bad'}">${r.status === 'ok' ? 'OK' : 'ERROR'}</span>
+        </div>`
+      ).join('');
+      if (!q.running && queueTimer) {
+        clearInterval(queueTimer);
+        queueTimer = null;
+      }
+    }
+
+    document.getElementById('btn-run-all').onclick = async () => {
+      const out = await apiAccounts({ action: 'run_all', mode: 'sync' });
+      if (!out.ok) {
+        mostrarMensaje(out.data.error || 'No se pudo iniciar la cola.', 'err');
+        return;
+      }
+      await actualizarCola();
+      if (!queueTimer) queueTimer = setInterval(actualizarCola, 2000);
+    };
+
+    document.getElementById('f-use-master').onchange = actualizarCamposOdoo;
+
+    document.getElementById('master-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const out = await apiAccounts({ action: 'save_master', ...leerFormularioMaestro() });
+      if (out.ok) {
+        masterConfig = out.data;
+        document.getElementById('m-key').value = '';
+        renderMaster();
+        mostrarMensajeEn('master-msg', 'Conexión maestra guardada de forma segura.', 'ok');
+      } else {
+        mostrarMensajeEn('master-msg', 'Error: ' + (out.data.error || 'No se pudo guardar.'), 'err');
+      }
+    };
+
+    document.getElementById('btn-test-master').onclick = async () => {
+      mostrarMensajeEn('master-msg', 'Probando conexión contra Odoo maestro…', 'info');
+      const out = await apiAccounts({ action: 'test_master', ...leerFormularioMaestro() });
+      if (out.ok && out.data.ok) {
+        mostrarMensajeEn('master-msg', out.data.message, 'ok');
+      } else {
+        mostrarMensajeEn('master-msg', 'Error: ' + (out.data.error || 'No se pudo conectar.'), 'err');
+      }
+    };
+
+    document.getElementById('btn-import-master').onclick = async () => {
+      mostrarMensajeEn('master-msg', 'Importando compañías desde Odoo…', 'info');
+      const out = await apiAccounts({ action: 'import_master' });
+      if (out.ok && out.data.ok) {
+        mostrarMensajeEn('master-msg', out.data.message, 'ok');
+        await cargarCuentas();
+      } else {
+        mostrarMensajeEn('master-msg', 'Error: ' + (out.data.error || 'No se pudieron importar las compañías.'), 'err');
+      }
+    };
+
+    document.getElementById('acc-search').oninput = renderTabla;
+    cargarCuentas();
+    actualizarCola();
+  </script>
+</body>
+</html>
