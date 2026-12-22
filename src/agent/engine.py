@@ -74,14 +74,22 @@ def process(company, db, file, gateway, products, report, preview=False,
         except Exception:
             report.setdefault("warnings", []).append([uid, "Gemini sin respuesta válida"])
     report["processed"] += 1
-    aliases = dict(query("SELECT description,product FROM aliases WHERE vendor=?", (doc["vendor"],)))
+    move_type = doc.get("move_type") or ("out_invoice" if doc.get("direction") == "emitida" else "in_invoice")
+    party_nit = doc.get("counterparty_nit") or doc["vendor"]
+    if isinstance(fallback_account, dict) and ("in_invoice" in fallback_account or "out_invoice" in fallback_account):
+        active_fallback = fallback_account.get(move_type)
+    else:
+        active_fallback = fallback_account
+
+    aliases = dict(query("SELECT description,product FROM aliases WHERE vendor=?", (party_nit,)))
     prod_by_id = {p["id"]: p for p in products}
     selected = []
     for i, line in enumerate(doc["lines"], 1):
         product, reason = match(company, line, products, aliases)
         hist = match_from_history(
-            company, doc["vendor"], line, history_rows or [],
-            fallback_account=fallback_account,
+            company, party_nit, line, history_rows or [],
+            fallback_account=active_fallback,
+            move_type=move_type,
         )
         if hist and hist.get("account_id"):
             line.update(
@@ -227,24 +235,32 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
             products = []
             history_rows = load_history(db)
             fallback_account = None
+            def _load_fallbacks(gw):
+                if not hasattr(gw, "provisional_account"):
+                    return None
+                fb = {}
+                for mt in ("in_invoice", "out_invoice"):
+                    try:
+                        fb[mt] = gw.provisional_account(mt)
+                    except TypeError:
+                        fb[mt] = gw.provisional_account() if mt == "in_invoice" else None
+                    except Exception:
+                        fb[mt] = None
+                return fb
+
             if preview and company.company_id and paths and mode!="recover":
                 try:
                     gw_preview = connect(company)
                     products = gw_preview.catalog()
                     history_rows = sync_history(db, gw_preview)
-                    if hasattr(gw_preview, "provisional_account"):
-                        fallback_account = gw_preview.provisional_account()
+                    fallback_account = _load_fallbacks(gw_preview)
                 except Exception:
                     report.setdefault("warnings", []).append("Catálogo de Odoo no disponible")
             elif paths and not preview and mode != "download":
                 gateway = connect(company)
                 products = gateway.catalog()
                 history_rows = sync_history(db, gateway)
-                if hasattr(gateway, "provisional_account"):
-                    try:
-                        fallback_account = gateway.provisional_account()
-                    except Exception:
-                        fallback_account = None
+                fallback_account = _load_fallbacks(gateway)
             if gateway and company.upload:
                 gateway.preflight()
             attempted = set()

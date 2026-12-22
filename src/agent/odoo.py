@@ -49,7 +49,7 @@ class Json2:
             payload.update(ids=args[0], vals=args[1])
         elif method == "create" and model in ("account.move","ir.attachment","product.category","product.product"):
             if model == "account.move" and (args[0].get("state") != "draft" or
-                                             args[0].get("move_type") != "in_invoice"):
+                                             args[0].get("move_type") not in ("in_invoice", "out_invoice")):
                 raise PermissionError
             payload["vals_list"] = [args[0]]
         else:
@@ -231,17 +231,17 @@ class Odoo:
             last = page[-1]["id"]
 
     def invoice_history(self, limit=2000):
-        """Lee líneas de facturas de proveedor ya contabilizadas en Odoo (RAG histórico)."""
+        """Lee líneas de facturas contabilizadas (compras y ventas) en Odoo para RAG histórico."""
         domain = [
             ["company_id", "=", self.cid],
             ["parent_state", "=", "posted"],
-            ["move_id.move_type", "in", ["in_invoice", "in_refund"]],
+            ["move_id.move_type", "in", ["in_invoice", "in_refund", "out_invoice", "out_refund"]],
             ["display_type", "=", "product"],
             ["account_id", "!=", False],
         ]
         lines = self.call(
             "account.move.line", "search_read", [domain],
-            fields=["name", "partner_id", "product_id", "account_id", "move_id", "date"],
+            fields=["name", "partner_id", "product_id", "account_id", "move_id", "move_type", "date"],
             order="id desc", limit=int(limit),
         ) or []
         if not lines:
@@ -266,10 +266,13 @@ class Odoo:
             a_code, a_name = accounts_map.get(aid, ("", r["account_id"][1] if len(r["account_id"]) > 1 else ""))
             prod = r.get("product_id") or None
             move = r.get("move_id") or [0, ""]
+            raw_mt = str(r.get("move_type") or "in_invoice")
+            norm_mt = "out_invoice" if raw_mt.startswith("out_") else "in_invoice"
             result.append({
                 "line_id": r["id"],
                 "move_id": move[0],
                 "move_name": move[1] if len(move) > 1 else "",
+                "move_type": norm_mt,
                 "date": r.get("date") or "",
                 "vendor_nit": p_nit,
                 "vendor_name": p_name,
@@ -282,49 +285,126 @@ class Odoo:
             })
         return result
 
-    def provisional_account(self):
-        """Busca la cuenta provisional 'Costo(s) de Venta(s)' en Odoo."""
-        if hasattr(self, "_provisional_account_cache"):
-            return self._provisional_account_cache
-        domain = [
-            "|",
-            ["name", "ilike", "costo de venta"],
-            ["name", "ilike", "costos de venta"],
-        ]
+    def provisional_account(self, move_type="in_invoice"):
+        """Busca la cuenta provisional en Odoo: Costos de Ventas (compras) o Ventas (emitidas)."""
+        norm_mt = "out_invoice" if str(move_type or "").startswith("out_") else "in_invoice"
+        cache = getattr(self, "_provisional_account_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._provisional_account_cache = cache
+        if norm_mt in cache:
+            return cache[norm_mt]
+
+        if norm_mt == "out_invoice":
+            domain = [
+                "|", "|",
+                ["name", "ilike", "ventas"],
+                ["name", "ilike", "venta"],
+                ["name", "ilike", "ingresos"],
+            ]
+            default_label = "Ventas"
+        else:
+            domain = [
+                "|",
+                ["name", "ilike", "costo de venta"],
+                ["name", "ilike", "costos de venta"],
+            ]
+            default_label = "Costos de Ventas"
+
         try:
-            rows = self.rows("account.account", domain, ["code", "name"], limit=5) or []
+            rows = self.rows("account.account", domain, ["code", "name"], limit=10) or []
         except Exception:
             rows = []
+
+        picked = None
         if rows:
-            acc = rows[0]
-            self._provisional_account_cache = {
-                "account_id": int(acc["id"]),
-                "account_code": acc.get("code") or "",
-                "account_name": acc.get("name") or "Costos de Ventas",
+            if norm_mt == "out_invoice":
+                # Priorizar cuentas de ingresos (código 4.x) y evitar confundir con "Costos de Ventas" (5.x)
+                income_rows = [
+                    r for r in rows
+                    if "costo" not in (r.get("name") or "").lower()
+                    and (str(r.get("code") or "").startswith("4") or "venta" in (r.get("name") or "").lower())
+                ]
+                picked = income_rows[0] if income_rows else rows[0]
+            else:
+                picked = rows[0]
+
+        if picked:
+            cache[norm_mt] = {
+                "account_id": int(picked["id"]),
+                "account_code": picked.get("code") or "",
+                "account_name": picked.get("name") or default_label,
             }
         else:
-            self._provisional_account_cache = None
-        return self._provisional_account_cache
+            cache[norm_mt] = None
+        return cache[norm_mt]
+
+    def _resolve_partner(self, doc, is_sale: bool) -> int:
+        if is_sale:
+            client = doc["receiver"]
+            if client == "CF":
+                rows = self.rows(
+                    "res.partner",
+                    [
+                        ["company_id", "in", [False, self.cid]],
+                        "|",
+                        ["vat", "in", ["CF", "C/F", "C.F."]],
+                        ["name", "ilike", "consumidor final"],
+                    ],
+                    ["id"],
+                    limit=2,
+                )
+                require(bool(rows), "contacto Consumidor Final (CF) no encontrado en Odoo")
+                return rows[0]["id"]
+            vat_forms = [client, "GT" + client]
+            if len(client) >= 2:
+                vat_forms += [client[:-1] + "-" + client[-1], "GT" + client[:-1] + "-" + client[-1]]
+            return self.one("res.partner", [["company_id", "in", [False, self.cid]],
+                            ["vat", "in", vat_forms]], ["id"])["id"]
+        vendor = doc["vendor"]
+        return self.one("res.partner", [["company_id", "in", [False, self.cid]],
+                        ["vat", "in", [vendor, "GT"+vendor, vendor[:-1]+"-"+vendor[-1], "GT"+vendor[:-1]+"-"+vendor[-1]]]], ["id"])["id"]
+
+    def _sale_tax_id(self, tax_code: str) -> int:
+        configured = getattr(self.company, "sale_taxes", None) or {}
+        if tax_code in configured:
+            return configured[tax_code]
+        rows = self.rows(
+            "account.tax",
+            [
+                ["company_id", "=", self.cid],
+                ["type_tax_use", "=", "sale"],
+                ["amount_type", "=", "percent"],
+                ["amount", "=", 12],
+                ["price_include", "=", True],
+            ],
+            ["id"],
+            limit=2,
+        )
+        require(bool(rows), "impuesto IVA de ventas no configurado en Odoo")
+        return rows[0]["id"]
 
     def draft(self, doc, raw, selected, reserve, previous, attachments=None):
-        require(self.company.upload and doc["kind"] == "FACT" and doc["receiver"] == self.company.nit
+        is_sale = doc.get("direction") == "emitida" or doc.get("move_type") == "out_invoice"
+        move_type = "out_invoice" if is_sale else "in_invoice"
+        expected_party_ok = (doc["vendor"] == self.company.nit) if is_sale else (doc["receiver"] == self.company.nit)
+        require(self.company.upload and doc["kind"] == "FACT" and expected_party_ok
                 and doc["digest"] == sha256(raw).hexdigest(), "documento")
-        vendor = doc["vendor"]
-        partner = self.one("res.partner", [["company_id", "in", [False, self.cid]],
-                           ["vat", "in", [vendor, "GT"+vendor, vendor[:-1]+"-"+vendor[-1], "GT"+vendor[:-1]+"-"+vendor[-1]]]], ["id"])["id"]
+        partner = self._resolve_partner(doc, is_sale)
         currency = self.one("res.currency", [["name", "=", doc["currency"]]], ["id"])["id"]
         origin = doc["series"] + "-" + doc["serial"]
-        domain = [["company_id", "=", self.cid], "|", ["ref", "=", doc["uuid"]],
+        domain = [["company_id", "=", self.cid], ["move_type", "=", move_type], "|", ["ref", "=", doc["uuid"]],
                   "&", ["partner_id", "=", partner], "|", ["invoice_origin", "=", origin],
                   ["ref", "=", origin]]
         existing = self.rows("account.move", domain, ["ref"])
         if existing and not previous:
             return None
-        vals = dict(company_id=self.cid, move_type="in_invoice", state="draft", auto_post="no", ref=doc["uuid"],
+        vals = dict(company_id=self.cid, move_type=move_type, state="draft", auto_post="no", ref=doc["uuid"],
                     invoice_origin=origin, partner_id=partner, currency_id=currency,
                     invoice_date=doc["issued"][:10], invoice_line_ids=[])
         expected_tax = sum(doc["taxes"].values(), Decimal(0))
         tax_cache = {}
+        tax_use = "sale" if is_sale else "purchase"
         if getattr(self, "version", 19) == 20:
             rounding = self.one("res.currency", [["id", "=", currency]], ["rounding"])["rounding"]
             require(rounding == 0.01, "precisión monetaria")
@@ -336,11 +416,11 @@ class Odoo:
                     "redondeo IVA")
         for line, product in zip(doc["lines"], selected, strict=True):
             require(set(line["taxes"]) <= {"IVA"}, "tributo")
-            tax_ids = [self.company.taxes[t] for t in line["taxes"]]
+            tax_ids = [self._sale_tax_id(t) if is_sale else self.company.taxes[t] for t in line["taxes"]]
             for tid in tax_ids:
                 if tid not in tax_cache:
                     tax_cache[tid] = self.one("account.tax", [["company_id", "=", self.cid], ["id", "=", tid],
-                               ["type_tax_use", "=", "purchase"]], ["price_include", "amount", "amount_type"])
+                               ["type_tax_use", "=", tax_use]], ["price_include", "amount", "amount_type"])
                 tax = tax_cache[tid]
                 if getattr(self, "version", 19) == 20:
                     require(tax["amount_type"] == "percent" and tax["amount"] == 12 and
@@ -374,7 +454,7 @@ class Odoo:
                          "currency_id", "partner_id", "move_type", "invoice_date", "invoice_origin"])
         require(move["state"] == "draft" and move["ref"] == doc["uuid"] and move["invoice_origin"] == origin
                 and move["partner_id"][0] == partner and move["currency_id"][0] == currency
-                and move["move_type"] == "in_invoice" and move["invoice_date"] == vals["invoice_date"]
+                and move["move_type"] == move_type and move["invoice_date"] == vals["invoice_date"]
                 and Decimal(str(move["amount_total"])) == doc["total"]
                 and Decimal(str(move["amount_tax"])) == expected_tax, "diferencia Odoo")
         ids = move["invoice_line_ids"]

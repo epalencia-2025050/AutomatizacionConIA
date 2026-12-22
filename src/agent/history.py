@@ -15,56 +15,74 @@ from .matching import normalize
 _INDEX_CACHE: dict[tuple[int, int], "HistoryIndex"] = {}
 
 
+def _norm_move_type(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    return "out_invoice" if val in ("out_invoice", "out_refund", "emitida", "venta") else "in_invoice"
+
+
 class HistoryIndex:
-    """Índice en memoria O(1) + índice invertido de tokens para RAG histórico."""
+    """Índice en memoria O(1) + índice invertido de tokens separado por move_type."""
 
     def __init__(self, history_rows: list[dict]):
-        self.exact_map: dict[tuple[str, str], list[dict]] = defaultdict(list)
-        self.unique_rows: list[dict] = []
-        self.token_to_idx: dict[str, set[int]] = defaultdict(set)
-        self.vendor_to_idx: dict[str, set[int]] = defaultdict(set)
+        self.exact_map: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+        self.unique_rows: dict[str, list[dict]] = {"in_invoice": [], "out_invoice": []}
+        self.token_to_idx: dict[str, dict[str, set[int]]] = {
+            "in_invoice": defaultdict(set),
+            "out_invoice": defaultdict(set),
+        }
+        self.vendor_to_idx: dict[str, dict[str, set[int]]] = {
+            "in_invoice": defaultdict(set),
+            "out_invoice": defaultdict(set),
+        }
         seen_unique: set[tuple] = set()
 
         for r in history_rows:
             acc_id = r.get("account_id")
             if not acc_id:
                 continue
+            mtype = _norm_move_type(r.get("move_type"))
             v_nit = r.get("vendor_nit") or ""
             d_norm = r.get("description_norm") or normalize(r.get("description") or "")
             if not d_norm:
                 continue
             if "description_norm" not in r or not r["description_norm"]:
-                r = dict(r, description_norm=d_norm)
-            self.exact_map[(v_nit, d_norm)].append(r)
+                r = dict(r, description_norm=d_norm, move_type=mtype)
+            self.exact_map[(mtype, v_nit, d_norm)].append(r)
 
-            u_key = (v_nit, int(acc_id), r.get("product_id"), d_norm)
+            u_key = (mtype, v_nit, int(acc_id), r.get("product_id"), d_norm)
             if u_key in seen_unique:
                 continue
             seen_unique.add(u_key)
-            idx = len(self.unique_rows)
-            self.unique_rows.append(r)
+            bucket = self.unique_rows[mtype]
+            idx = len(bucket)
+            bucket.append(r)
             if v_nit:
-                self.vendor_to_idx[v_nit].add(idx)
+                self.vendor_to_idx[mtype][v_nit].add(idx)
             for tok in d_norm.split():
                 if len(tok) >= 2:
-                    self.token_to_idx[tok].add(idx)
+                    self.token_to_idx[mtype][tok].add(idx)
 
-    def candidate_rows(self, vendor_norm: str, desc_norm: str, max_pool: int = 250) -> list[dict]:
-        """Pre-filtra candidatos relevantes en O(tokens) en vez de escanear N filas."""
+    def candidate_rows(self, move_type: str, vendor_norm: str, desc_norm: str,
+                       max_pool: int = 250) -> list[dict]:
+        """Pre-filtra candidatos relevantes solo del mismo move_type (compras vs ventas)."""
+        mtype = _norm_move_type(move_type)
+        bucket = self.unique_rows[mtype]
+        if not bucket:
+            return []
         counts: Counter[int] = Counter()
+        t_idx = self.token_to_idx[mtype]
         for tok in desc_norm.split():
             if len(tok) < 2:
                 continue
-            for idx in self.token_to_idx.get(tok, ()):
+            for idx in t_idx.get(tok, ()):
                 counts[idx] += 1
         if vendor_norm:
-            for idx in self.vendor_to_idx.get(vendor_norm, ()):
+            for idx in self.vendor_to_idx[mtype].get(vendor_norm, ()):
                 counts[idx] += 2
         if not counts:
-            # Solo si el historial es pequeño (< 200 únicas) hacemos fallback completo
-            return self.unique_rows if len(self.unique_rows) <= 200 else []
+            return bucket if len(bucket) <= 200 else []
         top_ids = [idx for idx, _ in counts.most_common(max_pool)]
-        return [self.unique_rows[i] for i in top_ids]
+        return [bucket[i] for i in top_ids]
 
 
 def _get_index(history_rows: list[dict]) -> HistoryIndex:
@@ -95,6 +113,7 @@ def sync_history(db, gateway, limit: int = 2000) -> list[dict]:
             int(r["move_id"]),
             r.get("move_name") or "",
             r.get("date") or "",
+            _norm_move_type(r.get("move_type")),
             clean_nit(r.get("vendor_nit") or ""),
             r.get("vendor_name") or "",
             r.get("description") or "",
@@ -115,10 +134,10 @@ def sync_history(db, gateway, limit: int = 2000) -> list[dict]:
         db.executemany(
             """
             INSERT OR REPLACE INTO invoice_history(
-                line_id, move_id, move_name, date, vendor_nit, vendor_name,
+                line_id, move_id, move_name, date, move_type, vendor_nit, vendor_name,
                 description, description_norm, product_id, product_name,
                 account_id, account_code, account_name
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             batch,
         )
@@ -162,20 +181,24 @@ def _score_candidate(vendor_norm: str, desc_norm: str, row: dict) -> float:
 
 
 def _provisional_result(fallback_account: dict | None, *,
+                        move_type: str = "in_invoice",
                         confidence: float = 0.0,
                         reference_move: str = "",
                         detail: str = "") -> dict | None:
     if not fallback_account or not fallback_account.get("account_id"):
         return None
-    acc_label = f"{fallback_account.get('account_code') or ''} {fallback_account.get('account_name') or 'Costos de Ventas'}".strip()
+    mtype = _norm_move_type(move_type)
+    default_name = "Ventas" if mtype == "out_invoice" else "Costos de Ventas"
+    method_name = "provisional_ventas" if mtype == "out_invoice" else "provisional_costo_venta"
+    acc_label = f"{fallback_account.get('account_code') or ''} {fallback_account.get('account_name') or default_name}".strip()
     motivo = f"{detail} — " if detail else ""
     return {
         "account_id": int(fallback_account["account_id"]),
         "account_code": fallback_account.get("account_code") or "",
-        "account_name": fallback_account.get("account_name") or "Costos de Ventas",
+        "account_name": fallback_account.get("account_name") or default_name,
         "product_id": None,
         "product_name": None,
-        "method": "provisional_costo_venta",
+        "method": method_name,
         "provisional": True,
         "confidence": round(confidence, 4),
         "reference_move": reference_move,
@@ -185,23 +208,27 @@ def _provisional_result(fallback_account: dict | None, *,
 
 def match_from_history(company, vendor_nit: str, line: dict,
                        history_rows: list[dict],
-                       fallback_account: dict | None = None) -> dict | None:
+                       fallback_account: dict | None = None,
+                       move_type: str = "in_invoice") -> dict | None:
     """Encuentra cuenta contable y producto desde facturas históricas parecidas de Odoo.
 
-    Si no existe historial o la confianza es insuficiente, asigna la cuenta
-    provisional (ej. 'Costos de Ventas') cuando `fallback_account` está disponible.
+    Separa estrictamente compras (`in_invoice`) de ventas (`out_invoice`) para
+    nunca cruzar cuentas de gasto con cuentas de ingresos. Si no existe historial
+    seguro, asigna la cuenta provisional correspondiente (`Costos de Ventas` para
+    compras o `Ventas` para ventas).
     """
+    mtype = _norm_move_type(move_type)
     desc = (line.get("description") or "").strip()
     desc_norm = normalize(desc)
     if not desc_norm:
-        return _provisional_result(fallback_account, detail="Descripción vacía")
+        return _provisional_result(fallback_account, move_type=mtype, detail="Descripción vacía")
     if not history_rows:
-        return _provisional_result(fallback_account, detail="Sin historial contable en Odoo")
+        return _provisional_result(fallback_account, move_type=mtype, detail="Sin historial contable en Odoo")
     vendor_norm = clean_nit(vendor_nit or "")
     index = _get_index(history_rows)
 
-    # --- Nivel 1: Coincidencia exacta O(1) (mismo NIT + misma descripción normalizada) ---
-    exactos = index.exact_map.get((vendor_norm, desc_norm), ())
+    # --- Nivel 1: Coincidencia exacta O(1) (mismo tipo + mismo NIT + misma descripción) ---
+    exactos = index.exact_map.get((mtype, vendor_norm, desc_norm), ())
     if exactos:
         conteo = Counter((r["account_id"], r.get("product_id")) for r in exactos)
         (acc_id, prod_id), freq = conteo.most_common(1)[0]
@@ -222,10 +249,10 @@ def match_from_history(company, vendor_nit: str, line: dict,
                 "reason": f"Coincidencia exacta en historial ({freq}/{len(exactos)} facturas)",
             }
 
-    # --- Nivel 2: Pre-filtrado por tokens/NIT + Top 8 precedentes + Gemini RAG ---
+    # --- Nivel 2: Pre-filtrado por tipo/tokens/NIT + Top 8 precedentes + Gemini RAG ---
     scored = []
     seen_keys = set()
-    for r in index.candidate_rows(vendor_norm, desc_norm):
+    for r in index.candidate_rows(mtype, vendor_norm, desc_norm):
         score = _score_candidate(vendor_norm, desc_norm, r)
         if score < 0.35:
             continue
@@ -243,7 +270,7 @@ def match_from_history(company, vendor_nit: str, line: dict,
             break
 
     if not top_candidates:
-        return _provisional_result(fallback_account, detail="Sin factura parecida en historial")
+        return _provisional_result(fallback_account, move_type=mtype, detail="Sin factura parecida en historial")
 
     best_score, best_row = top_candidates[0]
     second_score = top_candidates[1][0] if len(top_candidates) > 1 else 0.0
@@ -300,7 +327,7 @@ def match_from_history(company, vendor_nit: str, line: dict,
                     }
                 sugerencia = f"Sugerencia baja confianza ({round(conf*100)}%): {pick.get('account_code') or ''} {pick.get('account_name') or ''}".strip()
                 provisional = _provisional_result(
-                    fallback_account, confidence=conf,
+                    fallback_account, move_type=mtype, confidence=conf,
                     reference_move=ref, detail=sugerencia,
                 )
                 if provisional is not None:
@@ -317,6 +344,6 @@ def match_from_history(company, vendor_nit: str, line: dict,
                     "reason": sugerencia,
                 }
         except Exception:
-            return _provisional_result(fallback_account, detail="Error consultando IA")
+            return _provisional_result(fallback_account, move_type=mtype, detail="Error consultando IA")
 
-    return _provisional_result(fallback_account, detail="Sin coincidencia segura en historial")
+    return _provisional_result(fallback_account, move_type=mtype, detail="Sin coincidencia segura en historial")

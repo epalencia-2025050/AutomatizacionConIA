@@ -54,8 +54,10 @@ def envelope(raw, receiver):
     auth = node(node(dte, "Certificacion"), "NumeroAutorizacion")
     general = node(body, "DatosGenerales")
     vendor = node(body, "Emisor")
-    client = nit(node(body, "Receptor").get("IDReceptor", ""))
-    require(client == receiver, "receptor")
+    vendor_nit = nit(vendor.get("NITEmisor", ""))
+    receptor_node = node(body, "Receptor")
+    client = nit(receptor_node.get("IDReceptor", ""))
+    require(client == receiver or vendor_nit == receiver, "receptor")
     uuid = _normaliza_uuid(auth.text or "")
     require(uuid, "UUID")
     return uuid, body, auth, general, vendor, client
@@ -67,6 +69,12 @@ def parse(raw, receiver):
     serial = (auth.get("Numero") or general.get("Numero") or "").strip()
     vat = nit(vendor.get("NITEmisor", ""))
     name = (vendor.get("NombreEmisor") or vendor.get("NombreComercial") or "").strip()
+    receptor_node = node(body, "Receptor")
+    receiver_name = (receptor_node.get("NombreReceptor") or ("Consumidor Final" if client == "CF" else "")).strip()
+    direction = "recibida" if client == receiver else "emitida"
+    move_type = "in_invoice" if direction == "recibida" else "out_invoice"
+    counterparty_nit = vat if direction == "recibida" else client
+    counterparty_name = name if direction == "recibida" else (receiver_name or client)
     currency = general.get("CodigoMoneda", "")
     require(uuid and series and serial and vat and name and
             re.fullmatch("[A-Z]{3}", currency) and general.get("Tipo"), "cabecera")
@@ -106,6 +114,9 @@ def parse(raw, receiver):
                     and actual.quantize(Decimal(".01"), rounding=ROUND_HALF_UP) ==
                         stated.quantize(Decimal(".01"), rounding=ROUND_HALF_UP), "impuestos")
     return dict(uuid=uuid, series=series, serial=serial, vendor=vat, supplier=name,
-                receiver=client, issued=issued.isoformat(), kind=general.get("Tipo"),
+                receiver=client, receiver_name=receiver_name,
+                direction=direction, move_type=move_type,
+                counterparty_nit=counterparty_nit, counterparty_name=counterparty_name,
+                issued=issued.isoformat(), kind=general.get("Tipo"),
                 currency=currency, total=total, subtotal=total-sum(summary.values()),
                 taxes=summary, line_taxes=taxes, lines=lines, digest=sha256(raw).hexdigest())

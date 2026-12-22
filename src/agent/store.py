@@ -19,11 +19,12 @@ CREATE TABLE IF NOT EXISTS audit(
  time TEXT DEFAULT CURRENT_TIMESTAMP, role TEXT, action TEXT, reference TEXT);
 CREATE TABLE IF NOT EXISTS invoice_history(
  line_id INTEGER PRIMARY KEY, move_id INTEGER, move_name TEXT, date TEXT,
+ move_type TEXT DEFAULT 'in_invoice',
  vendor_nit TEXT, vendor_name TEXT, description TEXT, description_norm TEXT,
  product_id INTEGER, product_name TEXT, account_id INTEGER,
  account_code TEXT, account_name TEXT);
 CREATE INDEX IF NOT EXISTS idx_history_vendor_desc
- ON invoice_history(vendor_nit, description_norm);
+ ON invoice_history(move_type, vendor_nit, description_norm);
 """
 
 
@@ -35,6 +36,9 @@ def database(company):
     try:
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(SCHEMA)
+        cols = {r[1] for r in db.execute("PRAGMA table_info(invoice_history)").fetchall()}
+        if "move_type" not in cols:
+            db.execute("ALTER TABLE invoice_history ADD COLUMN move_type TEXT DEFAULT 'in_invoice'")
         identity = json.dumps([company.nit, company.url, company.database, company.company_id])
         db.execute("INSERT OR IGNORE INTO meta VALUES('identity',?)", (identity,))
         previous = json.dumps([company.nit, company.url, company.database, None])

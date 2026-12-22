@@ -256,18 +256,21 @@ def download(company, start, end, dest, interactive):
             search = InvoiceSearch(page, settings, selectors, auth=auth)
             with step("No se abrió Consultar DTE. Comprueba el acceso a Servicios Tributarios → FEL → Consultar DTE."):
                 search.open_module()
-            while start <= end:
-                stop = min(start + timedelta(days=59), end)
-                with step("No se pudo aplicar el filtro Recibidos o validar las fechas de emisión."):
-                    search.apply_filters(start.strftime("%d/%m/%Y"), stop.strftime("%d/%m/%Y"), "Recibidos")
-                with step("No se pudieron verificar los resultados o la descarga de SAT. Revisa el período antes de reintentar."):
-                    pages(company, search, Downloader(page, settings, dest, search._frame_activo()), dest)
-                start = stop + timedelta(days=1)
-                if start <= end:
-                    with step("No se pudo reabrir Consultar DTE para el siguiente período."):
-                        page.reload()
-                        search = InvoiceSearch(page, settings, selectors, auth=auth)
-                        search.open_module()
+            ops = tuple(getattr(company, "operations", ("Recibidos", "Emitidos")) or ("Recibidos",))
+            for op_idx, op in enumerate(ops):
+                cur_start = start
+                while cur_start <= end:
+                    stop = min(cur_start + timedelta(days=59), end)
+                    with step(f"No se pudo aplicar el filtro {op} o validar las fechas de emisión."):
+                        search.apply_filters(cur_start.strftime("%d/%m/%Y"), stop.strftime("%d/%m/%Y"), op)
+                    with step("No se pudieron verificar los resultados o la descarga de SAT. Revisa el período antes de reintentar."):
+                        pages(company, search, Downloader(page, settings, dest, search._frame_activo()), dest)
+                    cur_start = stop + timedelta(days=1)
+                    if cur_start <= end or op_idx + 1 < len(ops):
+                        with step("No se pudo reabrir Consultar DTE para el siguiente período."):
+                            page.reload()
+                            search = InvoiceSearch(page, settings, selectors, auth=auth)
+                            search.open_module()
         finally:
             if company.logout_selector:
                 page.locator(company.logout_selector).click(timeout=5000)

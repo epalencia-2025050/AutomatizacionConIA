@@ -34,7 +34,9 @@ class Company(BaseModel):
     retention: int = Field(default=30, ge=1)
     confidence: float = Field(default=.96, ge=.85, le=1)
     taxes: dict[str, int] = {}
+    sale_taxes: dict[str, int] = {}
     units: dict[str, int] = {}
+    operations: tuple[str, ...] = ("Recibidos", "Emitidos")
     model: str = ""
     enabled: bool = False
     upload: bool = False
@@ -47,7 +49,7 @@ class Company(BaseModel):
 
     @model_validator(mode="after")
     def check(self):
-        if any(v <= 0 for v in [*self.units.values(), *self.taxes.values()]):
+        if any(v <= 0 for v in [*self.units.values(), *self.taxes.values(), *self.sale_taxes.values()]):
             raise ValueError("Mapeo inválido")
         return self
 
