@@ -17,6 +17,13 @@ CREATE TABLE IF NOT EXISTS aliases(
  vendor TEXT, description TEXT, product INTEGER, PRIMARY KEY(vendor,description));
 CREATE TABLE IF NOT EXISTS audit(
  time TEXT DEFAULT CURRENT_TIMESTAMP, role TEXT, action TEXT, reference TEXT);
+CREATE TABLE IF NOT EXISTS invoice_history(
+ line_id INTEGER PRIMARY KEY, move_id INTEGER, move_name TEXT, date TEXT,
+ vendor_nit TEXT, vendor_name TEXT, description TEXT, description_norm TEXT,
+ product_id INTEGER, product_name TEXT, account_id INTEGER,
+ account_code TEXT, account_name TEXT);
+CREATE INDEX IF NOT EXISTS idx_history_vendor_desc
+ ON invoice_history(vendor_nit, description_norm);
 """
 
 

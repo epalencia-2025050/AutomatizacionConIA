@@ -101,6 +101,48 @@ class Odoo:
         row = self.one("res.company", [["id", "=", self.cid]], ["vat"])
         require(nit(row["vat"] or "") == company.nit, "empresa")
 
+    @staticmethod
+    def list_companies(url: str, database: str, key: str, user: str = "") -> list[dict]:
+        """Lista todas las compañías (res.company) visibles en una instancia maestra de Odoo."""
+        clean_url = (url or "").strip().rstrip("/")
+        if not clean_url.startswith("https://"):
+            raise ValueError("La URL de Odoo debe iniciar con https://")
+        if not (database or "").strip():
+            raise ValueError("Debes indicar la base de datos de Odoo.")
+        if not (key or "").strip():
+            raise PermissionError("Falta la API Key de Odoo.")
+
+        common = rpc.ServerProxy(clean_url + "/xmlrpc/2/common", transport=Transport())
+        version = int(str(common.version()["server_version_info"][0]).removeprefix("saas~"))
+        require(version in (19, 20), "versión")
+
+        if version == 20:
+            from types import SimpleNamespace
+            api = Json2(SimpleNamespace(url=clean_url, database=database.strip()), key.strip())
+            rows = api.request("res.company", "search_read", [[]], {"fields": ["id", "name", "vat"], "limit": 500})
+        else:
+            if not (user or "").strip():
+                raise PermissionError("En Odoo 19 debes indicar el correo/usuario de Odoo.")
+            uid = common.authenticate(database.strip(), user.strip(), key.strip(), {})
+            if not uid:
+                raise PermissionError("Credenciales de Odoo rechazadas.")
+            obj = rpc.ServerProxy(clean_url + "/xmlrpc/2/object", transport=Transport())
+            rows = obj.execute_kw(
+                database.strip(), uid, key.strip(),
+                "res.company", "search_read", [[]],
+                {"fields": ["id", "name", "vat"], "limit": 500},
+            )
+        return [
+            {
+                "id": int(r["id"]),
+                "name": str(r.get("name") or "").strip(),
+                "vat": str(r.get("vat") or "").strip(),
+                "version": version,
+            }
+            for r in (rows or [])
+            if r.get("id")
+        ]
+
     def product_change(self, values, template=None):
         import os
         if (os.getenv("FEL_SERVER") == "1" or not self.company.manage_products or
@@ -188,6 +230,82 @@ class Odoo:
                                    category=(p["categ_id"] or [0, ""])[1]))
             last = page[-1]["id"]
 
+    def invoice_history(self, limit=2000):
+        """Lee líneas de facturas de proveedor ya contabilizadas en Odoo (RAG histórico)."""
+        domain = [
+            ["company_id", "=", self.cid],
+            ["parent_state", "=", "posted"],
+            ["move_id.move_type", "in", ["in_invoice", "in_refund"]],
+            ["display_type", "=", "product"],
+            ["account_id", "!=", False],
+        ]
+        lines = self.call(
+            "account.move.line", "search_read", [domain],
+            fields=["name", "partner_id", "product_id", "account_id", "move_id", "date"],
+            order="id desc", limit=int(limit),
+        ) or []
+        if not lines:
+            return []
+
+        partner_ids = sorted({r["partner_id"][0] for r in lines if r.get("partner_id")})
+        account_ids = sorted({r["account_id"][0] for r in lines if r.get("account_id")})
+        partners_map = {}
+        if partner_ids:
+            for p in self.rows("res.partner", [["id", "in", partner_ids]], ["vat", "name"], len(partner_ids) + 1):
+                partners_map[p["id"]] = (nit(p.get("vat") or ""), p.get("name") or "")
+        accounts_map = {}
+        if account_ids:
+            for a in self.rows("account.account", [["id", "in", account_ids]], ["code", "name"], len(account_ids) + 1):
+                accounts_map[a["id"]] = (a.get("code") or "", a.get("name") or "")
+
+        result = []
+        for r in lines:
+            pid = r["partner_id"][0] if r.get("partner_id") else None
+            p_nit, p_name = partners_map.get(pid, ("", (r["partner_id"][1] if r.get("partner_id") else "")))
+            aid = r["account_id"][0]
+            a_code, a_name = accounts_map.get(aid, ("", r["account_id"][1] if len(r["account_id"]) > 1 else ""))
+            prod = r.get("product_id") or None
+            move = r.get("move_id") or [0, ""]
+            result.append({
+                "line_id": r["id"],
+                "move_id": move[0],
+                "move_name": move[1] if len(move) > 1 else "",
+                "date": r.get("date") or "",
+                "vendor_nit": p_nit,
+                "vendor_name": p_name,
+                "description": (r.get("name") or "").strip(),
+                "product_id": prod[0] if prod else None,
+                "product_name": prod[1] if prod and len(prod) > 1 else None,
+                "account_id": aid,
+                "account_code": a_code,
+                "account_name": a_name,
+            })
+        return result
+
+    def provisional_account(self):
+        """Busca la cuenta provisional 'Costo(s) de Venta(s)' en Odoo."""
+        if hasattr(self, "_provisional_account_cache"):
+            return self._provisional_account_cache
+        domain = [
+            "|",
+            ["name", "ilike", "costo de venta"],
+            ["name", "ilike", "costos de venta"],
+        ]
+        try:
+            rows = self.rows("account.account", domain, ["code", "name"], limit=5) or []
+        except Exception:
+            rows = []
+        if rows:
+            acc = rows[0]
+            self._provisional_account_cache = {
+                "account_id": int(acc["id"]),
+                "account_code": acc.get("code") or "",
+                "account_name": acc.get("name") or "Costos de Ventas",
+            }
+        else:
+            self._provisional_account_cache = None
+        return self._provisional_account_cache
+
     def draft(self, doc, raw, selected, reserve, previous, attachments=None):
         require(self.company.upload and doc["kind"] == "FACT" and doc["receiver"] == self.company.nit
                 and doc["digest"] == sha256(raw).hexdigest(), "documento")
@@ -235,6 +353,8 @@ class Odoo:
                           tax_ids=[[6, 0, tax_ids]])
             if product:
                 values["product_id"] = product["id"]
+            if line.get("account_id"):
+                values["account_id"] = int(line["account_id"])
             vals["invoice_line_ids"].append([0, 0, values])
         if existing:
             require(len(existing) == 1 and existing[0]["ref"] == doc["uuid"], "conflicto")

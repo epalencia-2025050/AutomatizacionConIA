@@ -11,6 +11,7 @@ from .matching import match, normalize
 from .odoo import Odoo
 from .sat import download, original_name, SatStepError
 from .gemini import categories
+from .history import load_history, match_from_history, sync_history
 from .store import database, get, save, audit
 
 CATEGORY = "Productos no encontrados"
@@ -45,7 +46,8 @@ def files_for(file, digest):
     return result
 
 
-def process(company, db, file, gateway, products, report, preview=False):
+def process(company, db, file, gateway, products, report, preview=False,
+            history_rows=None, fallback_account=None):
     with file.open("rb") as stream:
         raw = stream.read(MAX_XML+1)
     doc = parse(raw, company.nit)
@@ -73,9 +75,36 @@ def process(company, db, file, gateway, products, report, preview=False):
             report.setdefault("warnings", []).append([uid, "Gemini sin respuesta válida"])
     report["processed"] += 1
     aliases = dict(query("SELECT description,product FROM aliases WHERE vendor=?", (doc["vendor"],)))
+    prod_by_id = {p["id"]: p for p in products}
     selected = []
     for i, line in enumerate(doc["lines"], 1):
         product, reason = match(company, line, products, aliases)
+        hist = match_from_history(
+            company, doc["vendor"], line, history_rows or [],
+            fallback_account=fallback_account,
+        )
+        if hist and hist.get("account_id"):
+            line.update(
+                account_id=hist["account_id"],
+                account_code=hist.get("account_code") or "",
+                account_name=hist.get("account_name") or "",
+                history_ref=hist.get("reference_move") or "",
+                history_method=hist.get("method") or "",
+                history_reason=hist.get("reason") or "",
+                provisional=bool(hist.get("provisional", False)),
+            )
+            if not product and hist.get("product_id"):
+                product = prod_by_id.get(hist["product_id"]) or {
+                    "id": hist["product_id"],
+                    "name": hist.get("product_name") or "",
+                    "category": None,
+                }
+                reason = hist.get("method") or "historial"
+            elif reason in ("pendiente", "vacío"):
+                reason = hist.get("method") or "historial"
+        elif hist and hist.get("method") == "historial_revisar":
+            line["history_suggestion"] = hist.get("reason") or ""
+
         line.update(analysis=labels[i-1], category=product.get("category") if product else None,
                     product=product["name"] if product else None,
                     product_id=product["id"] if product else None, method=reason)
@@ -196,14 +225,26 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
             preview = mode in ("preview","analyze","recover")
             gateway = None
             products = []
+            history_rows = load_history(db)
+            fallback_account = None
             if preview and company.company_id and paths and mode!="recover":
                 try:
-                    products = connect(company).catalog()
+                    gw_preview = connect(company)
+                    products = gw_preview.catalog()
+                    history_rows = sync_history(db, gw_preview)
+                    if hasattr(gw_preview, "provisional_account"):
+                        fallback_account = gw_preview.provisional_account()
                 except Exception:
                     report.setdefault("warnings", []).append("Catálogo de Odoo no disponible")
             elif paths and not preview and mode != "download":
                 gateway = connect(company)
                 products = gateway.catalog()
+                history_rows = sync_history(db, gateway)
+                if hasattr(gateway, "provisional_account"):
+                    try:
+                        fallback_account = gateway.provisional_account()
+                    except Exception:
+                        fallback_account = None
             if gateway and company.upload:
                 gateway.preflight()
             attempted = set()
@@ -217,7 +258,8 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
                         continue
                     if file.stem in attempted:
                         raise RuntimeError("Reintento diferido")
-                    process(company, db, file, gateway, products, report, preview)
+                    process(company, db, file, gateway, products, report, preview,
+                            history_rows=history_rows, fallback_account=fallback_account)
                 except Exception as exc:
                     attempted.add(file.stem)
                     review = {"res.partner":"Proveedor sin coincidencia única por NIT.",
