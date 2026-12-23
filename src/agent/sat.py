@@ -31,6 +31,7 @@ def step(message):
     except (PermissionError, SatStepError):
         raise
     except Exception as exc:
+        logging.getLogger(__name__).warning("SAT step falló: %s", type(exc).__name__)
         raise SatStepError(message) from exc
 
 
@@ -78,7 +79,7 @@ def remember(dest, uid, ext, name, data):
     (dest / f"{uid}.{ext}.json").write_text(json.dumps(info), encoding="utf8")
 
 
-def unpack(archive, expected, receiver, dest, suggested=""):
+def unpack(archive, expected, receiver, dest, suggested="", allow_extra=False):
     require(archive.stat().st_size <= 100_000_000, "Descarga excesiva")
     with TemporaryDirectory(dir=dest) as staging:
         found = set()
@@ -86,14 +87,15 @@ def unpack(archive, expected, receiver, dest, suggested=""):
             # Verificar identidad de lote aquí. Cada línea e impuesto se valida
             # por documento en el motor, sin descartar los otros XML.
             uid = envelope(raw, receiver)[0]
-            require(uid in expected and uid not in found, "UUID de lote")
+            require((allow_extra or uid in expected) and uid not in found, "UUID de lote")
             (Path(staging) / (uid+".xml")).write_bytes(raw)
             remember(Path(staging), uid, "xml", name, raw)
             found.add(uid)
         if zipfile.is_zipfile(archive):
             with zipfile.ZipFile(archive) as z:
                 entries = [f for f in z.infolist() if not f.is_dir()]
-                require(len(entries) == len(expected) and
+                count_ok = len(entries) >= len(expected) if allow_extra else len(entries) == len(expected)
+                require(count_ok and
                         sum(f.file_size for f in entries) <= 200_000_000, "Tamaño de lote")
                 for f in entries:
                     require(f.filename.lower().endswith(".xml") and f.file_size <= MAX_XML, "Entrada ZIP")
@@ -102,9 +104,10 @@ def unpack(archive, expected, receiver, dest, suggested=""):
         else:
             require(archive.stat().st_size <= MAX_XML, "XML excesivo")
             accept(archive.read_bytes(), suggested)
-        require(found == expected, "Lote incompleto")
+        require(expected <= found if allow_extra else found == expected, "Lote incompleto")
         for path in Path(staging).iterdir():
             path.replace(dest / path.name)
+    return found
 
 
 def pdf_files(download, dest, expected):
@@ -158,15 +161,17 @@ def batch(company, dom, downloader, dest, expected):
     download.save_as(str(archive))
     require(not download.failure(), "Descarga SAT")
     try:
-        unpack(archive, expected, company.nit, dest, download.suggested_filename)
+        found = unpack(archive, expected, company.nit, dest, download.suggested_filename, allow_extra=True)
     except Exception as exc:
         archive.replace(dest.parent / "errores" / (archive.stem+".lote"))
         raise SatStepError("SAT entregó un lote, pero no coincidieron los archivos, UUID o receptores. Se conservó el original para revisión.") from exc
     archive.unlink()
     pdf = dom.locator(".iconDownload i.fa-file-pdf-o")
     if pdf.count() == 1 and pdf.is_visible():
-        optional_pdf(downloader, pdf, dest, expected)
-    dom.locator("mat-header-cell mat-checkbox label").click(timeout=5000)
+        optional_pdf(downloader, pdf, dest, found)
+    if boxes.first.is_checked():
+        dom.locator("mat-header-cell mat-checkbox label").click(timeout=5000)
+    return found
 
 
 class TemporaryBrowser(BrowserManager):
@@ -178,20 +183,64 @@ class TemporaryBrowser(BrowserManager):
         pass
 
 
+def empty_confirmed(dom, company):
+    if company.empty_selector:
+        try:
+            if dom.locator(company.empty_selector).first.is_visible():
+                return True
+        except Exception:
+            pass
+    try:
+        lbl = dom.locator(".mat-paginator-range-label").first
+        if lbl.is_visible() and re.search(r"\b0\s*(?:de|of)\s*0\b", lbl.inner_text() or "", re.I):
+            return True
+    except Exception:
+        pass
+    try:
+        if dom.get_by_text(re.compile(r"no se encontraron|sin registros|0 registros|no existen datos", re.I)).first.is_visible():
+            return True
+    except Exception:
+        pass
+    try:
+        if dom.locator("mat-table, table").first.is_visible() and dom.locator("mat-row, tbody tr").count() == 0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def result_total(dom):
+    label = dom.locator(".mat-paginator-range-label, .mat-mdc-paginator-range-label").first
+    if label.is_visible() is True:
+        text = label.inner_text()
+        if isinstance(text,str):
+            m = re.search(r"\b(?:de|of)\s+([0-9]+)\s*$",text,re.I)
+            if m:
+                return int(m[1])
+    return None
+
+
 def pages(company, search, downloader, dest):
     seen = set()
+    visited = set()
     dom = search._frame_activo() or search.page
     while True:
         rows = search.read_results()
         if not rows:
-            require(not seen and company.empty_selector and
-                    dom.locator(company.empty_selector).is_visible(), "consulta sin confirmar")
+            require(not seen and empty_confirmed(dom, company), "consulta sin confirmar")
             return
+        fingerprint = tuple(row["uuid"] for row in rows)
+        if fingerprint in visited:
+            raise SatStepError("La paginación SAT repitió una página. Período sin confirmar.")
+        visited.add(fingerprint)
+        total = result_total(dom)
         if not any(row["links"].get("xml") for row in rows):
             expected = {_normaliza_uuid(row["uuid"] or "") for row in rows}
-            require(None not in expected and len(expected) == len(rows) and not seen & expected, "Tabla SAT")
-            batch(company, dom, downloader, dest, expected)
-            seen.update(expected)
+            require(None not in expected and len(expected) == len(rows), "Tabla SAT")
+            if not (expected <= seen):
+                require(not seen & expected, "Tabla SAT")
+                found = batch(company, dom, downloader, dest, expected)
+                seen.update(found)
             individual = []
         else:
             individual = rows
@@ -208,10 +257,14 @@ def pages(company, search, downloader, dest):
             require(path.stat().st_size <= MAX_XML, "XML excesivo")
             remember(dest, uuid, "xml", download.suggested_filename, path.read_bytes())
             optional_pdf(downloader, row["links"].get("pdf"), dest, {uuid})
-        require(company.next_selector, "paginación no configurada")
-        following = dom.locator(company.next_selector)
-        require(following.count() == 1 and following.is_visible(), "paginación SAT")
+        if total is not None and total == len(seen):
+            return
+        following = dom.locator(company.next_selector or ".mat-paginator-navigation-next, .mat-mdc-paginator-navigation-next")
+        if following.count()!=1 or not following.is_visible():
+            raise SatStepError("No se pudo verificar la última página de SAT. Período sin confirmar.")
         if following.is_disabled():
+            if total is not None and len(seen)!=total:
+                raise SatStepError("Los UUID descargados no coinciden con el total de SAT.")
             return
         following.click()
         dom.get_by_text(rows[0]["uuid"], exact=True).first.wait_for(state="hidden", timeout=30000)

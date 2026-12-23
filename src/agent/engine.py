@@ -8,7 +8,7 @@ from .company import now
 from src.sat.authentication import SatAccessBlocked
 from .fel import parse, require, MAX_XML
 from .matching import match, normalize
-from .odoo import Odoo
+from .odoo import Odoo, cents
 from .sat import download, original_name, SatStepError
 from .gemini import categories
 from .history import load_history, match_from_history, sync_history
@@ -53,6 +53,14 @@ def process(company, db, file, gateway, products, report, preview=False,
     doc = parse(raw, company.nit)
     uid = doc["uuid"]
     require(file.stem.upper() == uid, "UUID SAT")
+    source = report
+    if file.parent.parent.name != report["run"]:
+        row = db.execute("SELECT report FROM runs WHERE id=?", (file.parent.parent.name,)).fetchone()
+        source = json.loads(row[0]) if row else {}
+    if source.get("start") and source.get("end"):
+        require(source["start"] <= doc["issued"][:10] <= source["end"], "fuera de período")
+        require(("Recibidos" if doc["direction"]=="recibida" else "Emitidos") in company.operations,
+                "operación no solicitada")
     query = db.execute
     saved = query("SELECT * FROM invoices WHERE uuid=?", (uid,)).fetchone()
     if saved:
@@ -67,6 +75,22 @@ def process(company, db, file, gateway, products, report, preview=False,
               doc["serial"], doc["digest"], str(file), json.dumps(doc, default=str)))
     attachments = files_for(file,doc["digest"])
     doc["files"] = {ext:part[0] for ext,part in attachments.items()}
+    if company.upload and not preview and not (saved and saved["reserved"]):
+        reason = None
+        if doc["kind"]!="FACT":
+            reason = "Tipo DTE pendiente de configuración: "+doc["kind"]
+        elif set(doc["taxes"])-{"IVA"}:
+            reason = "Tributo sin mapeo compatible en Odoo."
+        elif getattr(gateway,"version",None)==20 and doc["taxes"] and any(
+                cents(l["total"]*12/112)!=cents(l["taxes"]["IVA"])
+                for l in doc["lines"] if "IVA" in l["taxes"]):
+            reason = "El IVA de Odoo por línea difiere del XML."
+        if reason:
+            report.setdefault("warnings",[]).append([uid,reason])
+            query("UPDATE invoices SET document=?,path=?,state='preview' WHERE uuid=?",
+                  (json.dumps(doc,default=str),str(file),uid))
+            report["processed"]+=1
+            return
     labels = [None] * len(doc["lines"])
     if company.model.startswith("gemini-"):
         try:
@@ -157,9 +181,9 @@ def process(company, db, file, gateway, products, report, preview=False,
 def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
             clock=None, fetch=download, connect=Odoo, uid=None):
     if role not in ("SYSTEM", "OPERATOR") or mode not in (
-            "tick", "resume", "sync", "download", "process", "retry", "preview", "submit", "analyze", "recover", "auto","manual"):
+            "tick", "resume", "sync", "download", "process", "retry", "preview", "submit", "analyze", "recover", "auto","manual","resume_auto"):
         raise PermissionError
-    if mode == "auto" and not company.upload:
+    if mode in ("auto","resume_auto") and not company.upload:
         raise PermissionError
     if mode=="manual" and not (company.upload and company.model.startswith("gemini-")):
         raise PermissionError
@@ -168,6 +192,14 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
         db.execute("UPDATE runs SET state='interrupted' WHERE state='running'")
         event = None
         kind = mode
+        if mode=="resume_auto":
+            import re
+            require(re.fullmatch("[a-f0-9]{32}",uid or ""), "ejecución")
+            source=db.execute("SELECT report FROM runs WHERE id=? AND state IN ('error','interrupted')",(uid,)).fetchone()
+            require(source, "origen")
+            prior=json.loads(source[0])
+            require(prior["kind"]=="auto" and prior["company"]==company.code, "origen")
+            start,end=date.fromisoformat(prior["start"]),date.fromisoformat(prior["end"])
         if mode in ("tick", "resume"):
             if mode == "tick" and not company.enabled:
                 return
@@ -200,18 +232,42 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
                 (folder / name).mkdir(parents=True)
             if mode in ("tick", "resume", "sync", "download","preview","auto"):
                 stage = "SAT"
-                fetch(company, start, end, pending, mode != "tick")
+                try:
+                    fetch(company, start, end, pending, mode != "tick")
+                except SatStepError as exc:
+                    if not any(pending.glob("*.xml")):
+                        raise
+                    report["errors"].append(["SAT",str(exc)+" Se procesan los XML recuperados sin cerrar el período."])
                 report["downloaded"] = len(list(pending.glob("*.xml")))
                 report["pdf"] = len(list(pending.glob("*.pdf")))
                 if report["pdf"] < report["downloaded"]:
                     report.setdefault("warnings", []).append("Faltan PDF o no se pudo verificar su UUID")
             stage = "Odoo"
+            if mode=="resume_auto":
+                import shutil
+                source_folder=temp/date.fromisoformat(prior["started"][:10]).isoformat()/uid/"pendientes"
+                require(source_folder.resolve().is_relative_to(temp.resolve()),"origen")
+                for xml in source_folder.glob("*.xml"):
+                    for ext in (".xml",".pdf",".xml.json",".pdf.json"):
+                        part=xml.with_suffix(ext)
+                        if part.is_file() and not part.is_symlink():
+                            shutil.copyfile(part,pending/part.name)
+                report["source_run"]=uid
+                report["downloaded"]=len(list(pending.glob("*.xml")))
+                report["pdf"]=len(list(pending.glob("*.pdf")))
+                require(report["downloaded"]>0,"lote vacío")
+                report.setdefault("warnings",[]).append("Recuperación local. No se confirmó la cobertura del período SAT.")
             paths = list(temp.glob("*/*/pendientes/*.xml"))
             if mode in ("retry", "sync", "tick", "resume"):
                 paths += list(temp.glob("*/*/errores/*.xml"))
                 if company.upload:
                     paths += [Path(row[0]) for row in db.execute(
                         "SELECT path FROM invoices WHERE state='local'")]
+            if mode in ("retry","sync","tick","resume","process"):
+                # Una vista previa fallida nunca autoriza envíos posteriores.
+                previews={r[0] for r in db.execute(
+                    "SELECT id FROM runs WHERE json_extract(report,'$.kind') IN ('preview','analyze','recover')")}
+                paths=[f for f in paths if f.parent.parent.name not in previews]
             if mode=="recover":
                 stage="Recuperación local"
                 from .sat import recover_batch
@@ -224,7 +280,7 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
                 from .uploads import load_batch
                 report["downloaded"]=load_batch(company,uid,pending)
                 report["duplicates"]=uid["duplicates"]
-            if mode in ("download","preview","recover","auto","manual"):
+            if mode in ("download","preview","recover","auto","manual","resume_auto"):
                 paths = list(pending.glob("*.xml"))
             if mode in ("submit","analyze"):
                 row = db.execute("SELECT path,state FROM invoices WHERE uuid=?", (uid,)).fetchone()
@@ -289,7 +345,9 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
                             report.setdefault("warnings", []).append([file.stem, review[str(exc)]])
                             held = True
                     if not held:
-                        reason = {"impuestos":"El impuesto declarado no concuerda con las líneas.",
+                        reason = {"fuera de período":"La fecha del XML no corresponde al período consultado.",
+                                  "operación no solicitada":"El XML no corresponde a la operación solicitada.",
+                                  "impuestos":"El impuesto declarado no concuerda con las líneas.",
                                   "total":"El total no coincide con la suma de las líneas.",
                                   "línea":"Revisa cantidad, precio, descuento y total de línea.",
                                   "receptor":"El receptor no corresponde a esta empresa."}.get(str(exc),type(exc).__name__)
@@ -325,6 +383,7 @@ def execute(company, mode="sync", start=None, end=None, *, role="OPERATOR",
             report["errors"].append([stage, reason])
         if stage == "SAT":
             report["downloaded"] = len(list(pending.glob("*.xml")))
+            report["pdf"] = len(list(pending.glob("*.pdf")))
         report.update(state=state, finished=now().isoformat())
         db.execute("BEGIN IMMEDIATE")
         db.execute("UPDATE runs SET state=?,report=? WHERE id=?", (state, json.dumps(report), run))

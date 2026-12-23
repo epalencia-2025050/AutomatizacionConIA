@@ -296,7 +296,7 @@ el('preview').onclick=()=>downloadRange('preview')
 function downloadRange(action){return perform(async()=>{
  const start=el('start').value,end=el('end').value
  if(!start||!end||start>end||end>el('end').max)throw Error('Revisa las fechas de consulta.')
- notice('Consultando SAT. Completa la autenticación si se solicita.')
+ notice(action==='auto'?'Descargando de SAT y validando documentos para Odoo. El análisis puede tardar varios minutos. Completa la autenticación si se solicita.':'Consultando SAT. Completa la autenticación si se solicita.')
  const result=await api(action,{start,end});page=0;el('detail').hidden=true
  if(result.queued){
   el('auto').disabled=el('preview').disabled=true

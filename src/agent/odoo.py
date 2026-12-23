@@ -441,7 +441,7 @@ class Odoo:
             mid = existing[0]["id"]
         else:
             require(not previous, "creación incierta")
-            if self.company.manage_products:
+            if self.company.manage_products and not is_sale:
                 from .products import complete
                 complete(self,doc,selected)
                 for product, command in zip(selected,vals["invoice_line_ids"],strict=True):

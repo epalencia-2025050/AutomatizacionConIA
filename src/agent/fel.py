@@ -28,7 +28,7 @@ def value(parent, name, default=None):
 
 
 def number(text):
-    require(re.fullmatch(r"\d{1,16}(\.\d{1,10})?", text), "importe")
+    require(re.fullmatch(r"(?:\d{1,16}(?:\.\d{1,12})?|\.\d{1,12})", text), "importe")
     return Decimal(text)
 
 
@@ -89,8 +89,14 @@ def parse(raw, receiver):
         gross = number(value(item, "Precio"))
         discount = number(value(item, "Descuento", "0"))
         amount = number(value(item, "Total"))
-        require(qty > 0 and abs(qty * unit - gross) <= Decimal(".000001")
-                and gross - discount == amount, "línea")
+        # El emisor puede redondear el precio unitario a seis decimales.
+        # Conservar todos los valores originales y comprobar también los centavos.
+        precision = Decimal(".000001")
+        rounded = lambda x: x.quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+        require(qty > 0 and discount <= gross
+                and abs(qty * unit - gross) <= min(Decimal(".0001"),max(1,qty)*precision)
+                and abs(gross - discount - amount) <= precision
+                and rounded(qty*unit-discount)==rounded(gross-discount)==rounded(amount), "línea")
         detail = {}
         for tax in item.findall("{*}Impuestos/{*}Impuesto"):
             key = value(tax, "NombreCorto")

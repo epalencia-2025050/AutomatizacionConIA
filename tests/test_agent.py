@@ -285,6 +285,24 @@ def test_batch(c,tmp_path):
     assert not (tmp_path/"untrusted.xml").exists()
 
 
+def test_batch_multipage_superset(c, tmp_path):
+    import zipfile
+    uid2 = UID.replace("12345678", "22345678")
+    raw2 = RAW.replace(UID.encode(), uid2.encode())
+    archive = tmp_path / "all_pages.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr(f"{UID}.xml", RAW)
+        z.writestr(f"{uid2}.xml", raw2)
+    dest = tmp_path / "pending"
+    dest.mkdir()
+    with pytest.raises(ValueError):
+        sat.unpack(archive, {UID}, c.nit, dest)
+    found = sat.unpack(archive, {UID}, c.nit, dest, allow_extra=True)
+    assert found == {UID, uid2}
+    assert (dest / f"{UID}.xml").read_bytes() == RAW
+    assert (dest / f"{uid2}.xml").read_bytes() == raw2
+
+
 def test_iva_precision(c):
     raw=RAW.replace(b">12</MontoImpuesto>",b">11.999986</MontoImpuesto>").replace(
         b'TotalMontoImpuesto="12"',b'TotalMontoImpuesto="12.0000"')
@@ -385,6 +403,8 @@ def test_web_document_workflow(c,tmp_path,monkeypatch):
             assert page.get_attribute("#token","type")=="text"
             page.click("#showAccess")
             assert page.get_attribute("#token","type")=="password"
+            page.fill("#start","2026-10-01")
+            page.fill("#end","2026-10-01")
             page.click("#preview")
             page.locator("#rows button").click()
             page.locator("#detail").filter(has_text="Cable interno").wait_for()
@@ -472,7 +492,7 @@ def test_company_products(c,monkeypatch):
 def test_auto_upload_range(c):
     fake = Fake(c)
     def batch(company):
-        return execute(company, "auto", MON.date(), MON.date(), clock=MON,
+        return execute(company, "auto", MON.date().replace(day=1), MON.date(), clock=MON,
                        fetch=fetch, connect=lambda _:fake)
     with pytest.raises(PermissionError):
         batch(c.model_copy(update={"upload":False}))
@@ -484,8 +504,43 @@ def test_auto_upload_range(c):
 def test_auto_missing_unit(c):
     c = c.model_copy(update={"units":{}})
     fake = Fake(c)
-    report = execute(c, "auto", MON.date(), MON.date(), clock=MON,
+    report = execute(c, "auto", MON.date().replace(day=1), MON.date(), clock=MON,
                      fetch=fetch, connect=lambda _:fake)
     assert report["warnings"] and not fake.creates
     with database(c) as db:
         assert db.execute("SELECT state FROM invoices").fetchone()[0] == "preview"
+
+
+def test_partial_download_preserves_progress(c):
+    fake=Fake(c)
+    def partial(*args):
+        fetch(*args)
+        raise sat.SatStepError("Paginación incompleta")
+    report=execute(c,"tick",clock=MON,fetch=partial,connect=lambda _:fake)
+    assert report["state"]=="error" and report["drafts"]==1
+    with database(c) as db:
+        assert not get(db,"event") and not get(db,"last")
+    retry=execute(c,"resume",clock=MON,fetch=fetch,connect=lambda _:fake)
+    assert retry["duplicates"]==1 and fake.creates==1
+
+
+def test_out_of_range_not_uploaded(c):
+    fake=Fake(c)
+    report=execute(c,"auto",MON.date(),MON.date(),clock=MON,fetch=fetch,connect=lambda _:fake)
+    assert report["state"]=="error" and not fake.creates
+
+
+def test_decimal_sat_precision():
+    from src.agent.fel import number
+    assert number(".53")==number("0.53")
+    assert number("34435.000000000000")==34435
+    for bad in ("-1","1e2",".","1,25"):
+        with pytest.raises(ValueError):
+            number(bad)
+
+
+def test_paginator_counts_all_pages():
+    dom=Mock()
+    dom.locator.return_value.first.is_visible.return_value=True
+    dom.locator.return_value.first.inner_text.return_value="1 - 10 de 14"
+    assert sat.result_total(dom)==14
